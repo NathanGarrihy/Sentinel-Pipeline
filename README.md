@@ -101,3 +101,5 @@ A pull request can't weaken the gate by editing `sentinel.yaml` or the rules, wi
 * **Security Tools:** Semgrep, Trivy, Syft, Checkov, Cosign
 
 Development: `pip install -e ".[dev]"`, then `ruff check . && mypy && pytest`. `tests/redteam/` tries to get a bad release past the real CLI.
+
+`requirements.txt` locks the versions CI installs, and is what Trivy checks. After changing the dependencies in `pyproject.toml`, or to take newer versions, refresh it with [uv](https://docs.astral.sh/uv/): `uv pip compile pyproject.toml --universal --python-version 3.12 --generate-hashes --upgrade -o requirements.txt`.
