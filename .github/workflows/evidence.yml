@@ -29,7 +29,9 @@ jobs:
           python-version: "3.12"
 
       - name: Install Sentinel
-        run: pip install .
+        run: |
+          pip install --require-hashes -r requirements.txt
+          pip install --no-deps .
 
       - name: Install scanners
         uses: ./.github/actions/install-scanners
