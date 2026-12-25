@@ -7,77 +7,45 @@ Covers bundle structure, manifest hash correctness, all signing paths
 import hashlib
 import json
 import zipfile
-from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
 from sentinel.core.bundler import BundleResult, build_bundle
-from sentinel.core.config import ScannerType
+from sentinel.core.executor import make_result
+from sentinel.core.pdr_factory import build_all_pdrs
 from sentinel.models.execution import ExecutionResult
-from sentinel.models.pdr import Decision, PolicyDecisionRecord
-from sentinel.models.scan_result import ScanResult
-
+from tests.helpers import TARGET_HASH, make_policy, make_scan_result
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _make_execution_result(stdout: str = '{"findings": []}', exit_code: int = 0) -> ExecutionResult:
-    return ExecutionResult(
-        stdout=stdout,
-        stderr="",
-        exit_code=exit_code,
-        output_hash=hashlib.sha256(stdout.encode()).hexdigest(),
-    )
-
-
-def _make_scan_result(
-    name: str = "semgrep",
-    scanner_type: ScannerType = ScannerType.SAST,
-    stdout: str = '{"findings": []}',
-    exit_code: int = 0,
-) -> ScanResult:
-    return ScanResult(
-        scanner_name=name,
-        scanner_type=scanner_type,
-        command=(name, "."),
-        target=".",
-        result=_make_execution_result(stdout, exit_code),
-    )
-
-
-def _make_pdr(name: str = "semgrep", decision: Decision = Decision.PASS) -> PolicyDecisionRecord:
-    return PolicyDecisionRecord(
-        input_hash=hashlib.sha256(b".").hexdigest(),
-        policy_version="1.0.0",
-        decision=decision,
-        evidence_path=f"raw/{name}-output.json",
-        timestamp=datetime.now(UTC),
-    )
+def _build(path: Path, executor: MagicMock, *results, policy_version="1.0.0", **options):
+    """Judge the results with a default policy and bundle them."""
+    results = list(results) or [make_scan_result()]
+    names = tuple(r.scanner_name for r in results)
+    policy = make_policy(scanners=names, policy_version=policy_version)
+    pdrs = build_all_pdrs(results, policy, TARGET_HASH)
+    return build_bundle(results, pdrs, policy, executor, path, **options)
 
 
 def _mock_cosign_executor(exit_code: int = 0, stderr: str = "") -> MagicMock:
     """Return a mock executor that simulates a cosign sign-blob call.
 
     On success (exit_code=0) it writes a dummy file at the path given by
-    --output-signature, exactly as the real cosign binary would.
+    --bundle, exactly as the real cosign binary would.
     """
     def _side_effect(command: list[str]) -> ExecutionResult:
         if exit_code == 0:
             # Write the dummy signature file so the bundler can zip it
             try:
-                sig_path = Path(command[command.index("--output-signature") + 1])
+                sig_path = Path(command[command.index("--bundle") + 1])
                 sig_path.write_text("MOCK_SIGNATURE", encoding="utf-8")
             except (ValueError, IndexError):
                 pass
-        return ExecutionResult(
-            stdout="",
-            stderr=stderr,
-            exit_code=exit_code,
-            output_hash=hashlib.sha256(b"").hexdigest(),
-        )
+        return make_result(b"", stderr.encode(), exit_code)
 
     executor = MagicMock()
     executor.execute.side_effect = _side_effect
@@ -100,10 +68,7 @@ def _zip_json(path: Path, member: str) -> dict:
 
 class TestBundleStructure:
     def test_required_files_present(self, tmp_path: Path) -> None:
-        result = build_bundle(
-            [_make_scan_result()], [_make_pdr()],
-            "1.0.0", _mock_cosign_executor(), tmp_path / "evidence.zip",
-        )
+        result = _build(tmp_path / "evidence.zip", _mock_cosign_executor())
         names = _zip_names(result.path)
         assert "manifest.json" in names
         assert "signing_status.json" in names
@@ -111,12 +76,10 @@ class TestBundleStructure:
         assert "pdr/pdr-semgrep.json" in names
 
     def test_multiple_scanners_all_files_present(self, tmp_path: Path) -> None:
-        srs = [
-            _make_scan_result("semgrep", ScannerType.SAST),
-            _make_scan_result("trivy", ScannerType.SCA),
-        ]
-        pdrs = [_make_pdr("semgrep"), _make_pdr("trivy")]
-        result = build_bundle(srs, pdrs, "1.0.0", _mock_cosign_executor(), tmp_path / "evidence.zip")
+        result = _build(
+            tmp_path / "evidence.zip", _mock_cosign_executor(),
+            make_scan_result("semgrep"), make_scan_result("trivy"),
+        )
 
         names = _zip_names(result.path)
         for expected in [
@@ -127,18 +90,17 @@ class TestBundleStructure:
 
     def test_raw_file_content_matches_scanner_stdout(self, tmp_path: Path) -> None:
         raw = '{"results": [{"check_id": "sql-injection"}]}'
-        result = build_bundle(
-            [_make_scan_result(stdout=raw)], [_make_pdr()],
-            "1.0.0", _mock_cosign_executor(), tmp_path / "evidence.zip",
+        result = _build(
+            tmp_path / "evidence.zip", _mock_cosign_executor(), make_scan_result(stdout=raw)
         )
         with zipfile.ZipFile(result.path) as zf:
             assert zf.read("raw/semgrep-output.json").decode() == raw
 
     def test_empty_stdout_writes_empty_raw_file(self, tmp_path: Path) -> None:
         """Crashed scanner (no output) must still produce its evidence_path entry."""
-        result = build_bundle(
-            [_make_scan_result(stdout="", exit_code=1)], [_make_pdr(decision=Decision.FAIL)],
-            "1.0.0", _mock_cosign_executor(), tmp_path / "evidence.zip",
+        result = _build(
+            tmp_path / "evidence.zip", _mock_cosign_executor(),
+            make_scan_result(stdout="", exit_code=1),
         )
         with zipfile.ZipFile(result.path) as zf:
             assert zf.read("raw/semgrep-output.json") == b""
@@ -150,29 +112,26 @@ class TestBundleStructure:
 
 class TestManifest:
     def test_contains_policy_version(self, tmp_path: Path) -> None:
-        result = build_bundle(
-            [_make_scan_result()], [_make_pdr()],
-            "2.3.1", _mock_cosign_executor(), tmp_path / "evidence.zip",
+        result = _build(
+            tmp_path / "evidence.zip", _mock_cosign_executor(), policy_version="2.3.1"
         )
         assert _zip_json(result.path, "manifest.json")["policy_version"] == "2.3.1"
 
-    def test_pdr_hashes_verify_against_zip_contents(self, tmp_path: Path) -> None:
-        """SHA-256 entries in manifest must match the actual PDR bytes in the zip."""
-        result = build_bundle(
-            [_make_scan_result()], [_make_pdr()],
-            "1.0.0", _mock_cosign_executor(), tmp_path / "evidence.zip",
-        )
+    def test_hashes_verify_against_zip_contents(self, tmp_path: Path) -> None:
+        """SHA-256 entries in manifest must match the actual bytes in the zip, raw/ included."""
+        result = _build(tmp_path / "evidence.zip", _mock_cosign_executor())
         manifest = _zip_json(result.path, "manifest.json")
         with zipfile.ZipFile(result.path) as zf:
-            for pdr_path, expected_hash in manifest["pdrs"].items():
-                actual = hashlib.sha256(zf.read(pdr_path)).hexdigest()
+            unlisted = set(zf.namelist()) - set(manifest["files"])
+            assert unlisted == {
+                "manifest.json", "signing_status.json", "signature.cosign-bundle.json"
+            }
+            for path, expected_hash in manifest["files"].items():
+                actual = hashlib.sha256(zf.read(path)).hexdigest()
                 assert actual == expected_hash
 
     def test_contains_timestamp(self, tmp_path: Path) -> None:
-        result = build_bundle(
-            [_make_scan_result()], [_make_pdr()],
-            "1.0.0", _mock_cosign_executor(), tmp_path / "evidence.zip",
-        )
+        result = _build(tmp_path / "evidence.zip", _mock_cosign_executor())
         manifest = _zip_json(result.path, "manifest.json")
         assert "timestamp" in manifest
         assert manifest["timestamp"]  # non-empty string
@@ -184,76 +143,57 @@ class TestManifest:
 
 class TestSigning:
     def test_success_returns_signed_status(self, tmp_path: Path) -> None:
-        result = build_bundle(
-            [_make_scan_result()], [_make_pdr()],
-            "1.0.0", _mock_cosign_executor(exit_code=0), tmp_path / "evidence.zip",
-        )
+        result = _build(tmp_path / "evidence.zip", _mock_cosign_executor(exit_code=0))
         assert result.signing_status == "signed"
         assert result.signing_error is None
 
     def test_success_includes_sig_in_zip(self, tmp_path: Path) -> None:
-        result = build_bundle(
-            [_make_scan_result()], [_make_pdr()],
-            "1.0.0", _mock_cosign_executor(exit_code=0), tmp_path / "evidence.zip",
-        )
-        assert "signature.sig" in _zip_names(result.path)
+        result = _build(tmp_path / "evidence.zip", _mock_cosign_executor(exit_code=0))
+        assert "signature.cosign-bundle.json" in _zip_names(result.path)
+
+    def test_exit_0_without_a_signature_is_a_failure(self, tmp_path: Path) -> None:
+        executor = MagicMock()
+        executor.execute.return_value = make_result(b"", b"", 0)
+        result = _build(tmp_path / "evidence.zip", executor)
+        assert result.signing_status == "failed"
+        assert "no signature" in (result.signing_error or "")
 
     def test_failure_returns_failed_status(self, tmp_path: Path) -> None:
         executor = _mock_cosign_executor(exit_code=1, stderr="OIDC token not available")
-        result = build_bundle(
-            [_make_scan_result()], [_make_pdr()],
-            "1.0.0", executor, tmp_path / "evidence.zip",
-        )
+        result = _build(tmp_path / "evidence.zip", executor)
         assert result.signing_status == "failed"
         assert "OIDC token not available" in (result.signing_error or "")
 
     def test_failure_still_writes_bundle(self, tmp_path: Path) -> None:
         """Bundle must be written even when cosign fails."""
-        result = build_bundle(
-            [_make_scan_result()], [_make_pdr()],
-            "1.0.0", _mock_cosign_executor(exit_code=1, stderr="err"), tmp_path / "evidence.zip",
-        )
+        executor = _mock_cosign_executor(exit_code=1, stderr="err")
+        result = _build(tmp_path / "evidence.zip", executor)
         assert result.path.exists()
         assert "manifest.json" in _zip_names(result.path)
 
     def test_failure_no_sig_in_zip(self, tmp_path: Path) -> None:
-        result = build_bundle(
-            [_make_scan_result()], [_make_pdr()],
-            "1.0.0", _mock_cosign_executor(exit_code=1), tmp_path / "evidence.zip",
-        )
-        assert "signature.sig" not in _zip_names(result.path)
+        result = _build(tmp_path / "evidence.zip", _mock_cosign_executor(exit_code=1))
+        assert "signature.cosign-bundle.json" not in _zip_names(result.path)
 
     def test_failure_fallback_error_mentions_exit_code(self, tmp_path: Path) -> None:
         """When cosign stderr is empty, signing_error must still mention the exit code."""
-        result = build_bundle(
-            [_make_scan_result()], [_make_pdr()],
-            "1.0.0", _mock_cosign_executor(exit_code=2, stderr=""), tmp_path / "evidence.zip",
-        )
+        result = _build(tmp_path / "evidence.zip", _mock_cosign_executor(exit_code=2, stderr=""))
         assert result.signing_error is not None
         assert "2" in result.signing_error
 
     def test_skip_signing_returns_skipped_status(self, tmp_path: Path) -> None:
-        result = build_bundle(
-            [_make_scan_result()], [_make_pdr()],
-            "1.0.0", MagicMock(), tmp_path / "evidence.zip", skip_signing=True,
-        )
+        result = _build(tmp_path / "evidence.zip", MagicMock(), skip_signing=True)
         assert result.signing_status == "skipped"
         assert result.signing_error is None
 
     def test_skip_signing_does_not_invoke_executor(self, tmp_path: Path) -> None:
         executor = MagicMock()
-        build_bundle(
-            [_make_scan_result()], [_make_pdr()],
-            "1.0.0", executor, tmp_path / "evidence.zip", skip_signing=True,
-        )
+        _build(tmp_path / "evidence.zip", executor, skip_signing=True)
         executor.execute.assert_not_called()
 
     def test_skip_signing_no_sig_in_zip(self, tmp_path: Path) -> None:
-        result = build_bundle(
-            [_make_scan_result()], [_make_pdr()],
-            "1.0.0", MagicMock(), tmp_path / "evidence.zip", skip_signing=True,
-        )
-        assert "signature.sig" not in _zip_names(result.path)
+        result = _build(tmp_path / "evidence.zip", MagicMock(), skip_signing=True)
+        assert "signature.cosign-bundle.json" not in _zip_names(result.path)
 
     @pytest.mark.parametrize("skip,exit_code", [(True, 0), (False, 0), (False, 1)])
     def test_signing_status_json_always_present(
@@ -261,10 +201,7 @@ class TestSigning:
     ) -> None:
         """signing_status.json must appear in the zip for every signing outcome."""
         out = tmp_path / f"evidence_{skip}_{exit_code}.zip"
-        result = build_bundle(
-            [_make_scan_result()], [_make_pdr()],
-            "1.0.0", _mock_cosign_executor(exit_code), out, skip_signing=skip,
-        )
+        result = _build(out, _mock_cosign_executor(exit_code), skip_signing=skip)
         assert "signing_status.json" in _zip_names(result.path)
 
 
@@ -275,19 +212,13 @@ class TestSigning:
 class TestAtomicWrite:
     def test_output_written_to_correct_path(self, tmp_path: Path) -> None:
         out = tmp_path / "my-evidence.zip"
-        result = build_bundle(
-            [_make_scan_result()], [_make_pdr()],
-            "1.0.0", _mock_cosign_executor(), out,
-        )
+        result = _build(out, _mock_cosign_executor())
         assert result.path == out
         assert out.exists()
 
     def test_tmp_file_not_left_behind(self, tmp_path: Path) -> None:
         out = tmp_path / "evidence.zip"
-        build_bundle(
-            [_make_scan_result()], [_make_pdr()],
-            "1.0.0", _mock_cosign_executor(), out,
-        )
+        _build(out, _mock_cosign_executor())
         assert not (tmp_path / "evidence.tmp").exists()
 
     def test_bundle_result_is_frozen(self) -> None:

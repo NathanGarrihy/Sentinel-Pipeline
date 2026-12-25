@@ -27,6 +27,7 @@ dev = [
     "pytest>=8.0",
     "pytest-mock>=3.12",
     "ruff>=0.4",
+    "mypy>=1.11",
 ]
 
 [tool.ruff]
@@ -35,6 +36,11 @@ line-length = 99
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "UP", "B", "SIM", "TCH"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
+python_version = "3.12"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

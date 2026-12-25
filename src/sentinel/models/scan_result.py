@@ -16,14 +16,13 @@ class ScanResult:
         scanner_type: Category of scan performed (sast, sca, iac, sbom).
         command: The exact command list that was executed — stored for the
             audit trail so the evidence bundle can prove what ran.
-        target: The scan target as supplied by the user (directory path or
-            image reference). Stored separately from `command` so the PDR
-            factory can compute `input_hash` without parsing the command tuple.
+        target: The scan target (absolute path or image reference). Stored
+            separately from `command` so nobody has to parse it back out.
         result: Raw execution output from the executor.
     """
 
     scanner_name: str
     scanner_type: ScannerType
     command: tuple[str, ...]  # exact command that ran — for the audit trail
-    target: str               # scan target, stored explicitly for input_hash computation
+    target: str             
     result: ExecutionResult

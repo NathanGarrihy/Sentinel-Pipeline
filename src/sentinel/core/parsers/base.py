@@ -5,8 +5,12 @@ The decision logic in pdr_factory.py depends only on these types — parsers
 are interchangeable as long as they satisfy the Protocol.
 """
 
-from dataclasses import dataclass, field
-from typing import Protocol
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from sentinel.models.finding import Finding, Severity
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,22 +18,26 @@ class ParsedOutput:
     """Structured summary of a scanner's stdout.
 
     Attributes:
-        finding_count: Number of findings, vulnerabilities, or failed checks.
-            Zero does not automatically mean PASS — check `is_error` first.
-        is_error: True when the tool errored before producing a verdict
-            (e.g. crashed, produced no JSON, or returned an unexpected exit
-            code). An errored run yields a FAIL PDR regardless of finding_count.
-        raw_findings: The parsed list of finding objects from the tool's JSON
-            output. Preserved for future bundle evidence. Empty list when
-            parsing failed or the tool produced no findings structure.
-        parse_error: Human-readable description of why parsing failed.
-            None when parsing succeeded.
+        findings: Findings, vulnerabilities, or failed checks.
+            None does not automatically mean PASS — check `is_error` first.
+        notes: Things a reader of the record should know, such as skipped files.
+        tool_version: The scanner's version, if its report states it.
+        parse_error: Why no verdict can be drawn (crashed, no JSON, wrong shape,
+            incomplete scan). None when the report is usable.
     """
 
-    finding_count: int
-    is_error: bool
-    raw_findings: list[dict] = field(default_factory=list)
+    findings: tuple[Finding, ...] = ()
+    notes: tuple[str, ...] = ()
+    tool_version: str | None = None
     parse_error: str | None = None
+
+    @property
+    def finding_count(self) -> int:
+        return len(self.findings)
+
+    @property
+    def is_error(self) -> bool:
+        return self.parse_error is not None
 
 
 class ScannerParser(Protocol):
@@ -44,11 +52,82 @@ class ScannerParser(Protocol):
 
         Args:
             stdout:    The raw stdout string captured by the executor.
-            exit_code: The process exit code. Parsers may use this to
-                distinguish "found issues" (e.g. exit 1) from "errored"
-                (e.g. exit 2 for semgrep config errors).
+            exit_code: The process exit code. Used only to tell "ran" from "broke".
 
         Returns:
             A ParsedOutput describing what the scanner found or why it failed.
         """
         ...
+
+
+class ReportError(ValueError):
+    """The scanner's report cannot be trusted as a complete scan."""
+
+
+def read_report(
+    tool: str, stdout: str, exit_code: int, extract: Callable[[Any], ParsedOutput]
+) -> ParsedOutput:
+    """Run `extract` on the scanner's JSON, turning every way it can go wrong into a parse_error.
+
+    The scanners exit 0 or 1 when they ran (1 only if told to signal findings that way).
+    Trivy also exits 1 when it breaks, so an exit 1 that comes without findings is an error.
+    """
+    if exit_code not in (0, 1):
+        return ParsedOutput(parse_error=f"{tool} exited with error code {exit_code}")
+    if not stdout.strip():
+        return ParsedOutput(parse_error=f"{tool} produced no output (exit code {exit_code})")
+    try:
+        stdout.encode("utf-8")  # fails if the executor had to escape stray bytes
+        parsed = extract(json.loads(stdout))
+    except (ValueError, TypeError, LookupError, AttributeError, RecursionError) as exc:
+        return ParsedOutput(parse_error=f"failed to parse {tool} output: {clean(exc)}")
+    if exit_code == 1 and not parsed.findings:
+        return ParsedOutput(parse_error=f"{tool} exited with error code 1 and no findings")
+    return parsed
+
+
+def expect_dict(value: Any, what: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ReportError(f"{what} is not an object")
+    return value
+
+
+def expect_list(data: dict[str, Any], key: str, *, optional: bool = False) -> list[Any]:
+    """Return the list at `key`. With `optional`, a missing or null value is an empty list."""
+    value = data.get(key)
+    if value is None and optional:
+        return []
+    if not isinstance(value, list):
+        raise ReportError(f"'{key}' is not a list")
+    return value
+
+
+def objects(data: dict[str, Any], key: str, *, optional: bool = False) -> list[dict[str, Any]]:
+    """Like expect_list, but every element must be an object."""
+    items = expect_list(data, key, optional=optional)
+    return [expect_dict(item, f"an entry of '{key}'") for item in items]
+
+
+def clean(value: object) -> str:
+    """Scanner text made safe to print and store: one line, no control or invisible characters."""
+    if value is None:
+        return ""
+    text = str(value).encode("utf-8", "replace").decode("utf-8")
+    return "".join(c if c.isprintable() else " " for c in text).strip()
+
+
+_SEVERITIES = {
+    "LOW": Severity.LOW,
+    "MEDIUM": Severity.MEDIUM,
+    "HIGH": Severity.HIGH,
+    "CRITICAL": Severity.CRITICAL,
+    # Semgrep's older names
+    "INFO": Severity.LOW,
+    "WARNING": Severity.MEDIUM,
+    "ERROR": Severity.HIGH,
+}
+
+
+def severity(value: object) -> Severity:
+    """Map a scanner's severity name; anything unrecognised is UNKNOWN, which always counts."""
+    return _SEVERITIES.get(str(value).upper(), Severity.UNKNOWN)

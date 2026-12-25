@@ -4,9 +4,10 @@ rules:
   - id: hardcoded-password
     patterns:
       - pattern: $VAR = "..."
+      # Matched from the start of the name, so ".*" is needed to catch db_password too
       - metavariable-regex:
           metavariable: $VAR
-          regex: (?i)(password|passwd|secret|api_key|apikey|token|auth)
+          regex: (?i).*(password|passwd|secret|api_key|apikey|token|auth(?!or))
     message: Possible hardcoded secret in variable '$VAR'. Use environment variables or a secrets manager.
     languages: [python]
     severity: ERROR
@@ -48,8 +49,10 @@ rules:
   # ── SQL injection ────────────────────────────────────────────────────────
 
   - id: sql-string-format
-    patterns:
+    pattern-either:
       - pattern: $CURSOR.execute("..." % ...)
+      - pattern: $CURSOR.execute("..." + ...)
+      - pattern: $CURSOR.execute("...".format(...), ...)
     message: SQL query built with string formatting is vulnerable to injection. Use parameterised queries.
     languages: [python]
     severity: ERROR
@@ -80,7 +83,7 @@ rules:
   # ── Insecure deserialisation ─────────────────────────────────────────────
 
   - id: pickle-load
-    patterns:
+    pattern-either:
       - pattern: pickle.load(...)
       - pattern: pickle.loads(...)
     message: pickle.load/loads deserialises arbitrary Python objects — remote code execution risk. Use JSON or a safe alternative.
@@ -90,6 +93,8 @@ rules:
   - id: yaml-unsafe-load
     patterns:
       - pattern: yaml.load(..., ...)
+      - pattern-not: yaml.load(..., Loader=yaml.SafeLoader)
+      - pattern-not: yaml.load(..., yaml.SafeLoader)
     message: yaml.load() with an untrusted loader allows arbitrary code execution. Use yaml.safe_load() instead.
     languages: [python]
     severity: ERROR

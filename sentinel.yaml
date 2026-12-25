@@ -1,20 +1,27 @@
 sentinel:
   version: "0.1.0"
-  policy_version: "0.1.0"
+  policy_version: "0.2.0"
 
+  # Scanners run in a temporary folder that holds only this file and the files it names.
+  # The options that switch off ignore files and "nosemgrep" comments stop the scanned code
+  # from hiding its own findings, and so does "0" (no limit) for the largest file to read.
   scanners:
     - name: semgrep
-      command: ["semgrep", "scan", "--json", "--metrics=off", "--config", ".semgrep.yml", "{target}"]
+      command: ["semgrep", "scan", "--json", "--metrics=off", "--disable-version-check",
+                "--disable-nosem", "--x-ignore-semgrepignore-files", "--max-target-bytes", "0",
+                "--config", ".semgrep.yml", "{target}"]
       type: sast
       required: true
 
     - name: trivy
-      command: ["trivy", "fs", "--format", "json", "{target}"]
+      command: ["trivy", "fs", "--format", "json", "--disable-telemetry", "--skip-version-check",
+                "--secret-config", ".trivy-secrets.yml", "{target}"]
       type: sca
       required: true
 
+    # Advisory: recorded, but a FAIL here does not block.
     - name: checkov
-      command: ["checkov", "-d", "{target}", "--output", "json"]
+      command: ["checkov", "-d", "{target}", "--output", "json", "--skip-download"]
       type: iac
       required: false
 
@@ -26,3 +33,24 @@ sentinel:
   signing:
     tool: cosign
     required: true
+
+  policy:
+    # Lowest severity that blocks. Semgrep's ERROR counts as high, WARNING as medium.
+    # A finding whose severity is unknown always blocks.
+    fail_on:
+      sast: high
+      sca: high
+      iac: high
+
+    # Accept one finding in one place, until a date. All five fields are needed.
+    # accepted_risks:
+    #   - id: CVE-2024-0001
+    #     package: somelib            # for semgrep, secrets and checkov: the file path
+    #     reason: Only reachable from the admin CLI; upgrade planned for March.
+    #     approver: Jane Doe
+    #     expires: 2027-03-31
+
+    # vex:
+    #   files: [vex/somelib.vex.json]  # OpenVEX 0.2.0, relative to this file
+    #   trusted_authors: ["security@example.com"]
+    #   require_proof: false           # true: also demand ProveIt's evidence file

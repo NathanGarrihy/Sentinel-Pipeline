@@ -1,111 +1,134 @@
+import tempfile
 from pathlib import Path
 from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
-from sentinel.core.bundler import build_bundle
+from sentinel.cli.common import err_console, fail, policy_or_exit
+from sentinel.core.bundler import BundleResult, build_bundle
 from sentinel.core.executor import ToolExecutor
+from sentinel.core.hashing import hash_target
 from sentinel.core.orchestrator import run_scan
-from sentinel.core.pdr_factory import build_all_pdrs
+from sentinel.core.pdr_factory import build_all_pdrs, overall_verdict
 from sentinel.models.pdr import Decision, PolicyDecisionRecord
-from sentinel.models.scan_result import ScanResult
 
 console = Console()
-err_console = Console(stderr=True)
+
+STYLES = {Decision.PASS: "green", Decision.WARNING_ACCEPTED: "yellow", Decision.FAIL: "red"}
 
 
-def _print_summary(results: list[ScanResult], pdrs: list[PolicyDecisionRecord]) -> None:
-    """Render a Rich table showing each scanner's verdict and evidence path.
-
-    Args:
-        results: ScanResult list from the orchestrator (scanner identity + raw output).
-        pdrs:    Corresponding PDR list from the factory (one PDR per result, same order).
-    """
+def print_summary(pdrs: list[PolicyDecisionRecord]) -> None:
+    """Render a Rich table showing each scanner's verdict, and the reason for it."""
     table = Table(title="Policy Decision Summary", show_lines=True)
     table.add_column("Scanner", style="bold")
     table.add_column("Type")
     table.add_column("Decision", justify="center")
     table.add_column("Findings", justify="right")
-    table.add_column("Evidence Path", style="dim")
+    table.add_column("Reason")
 
-    for r, pdr in zip(results, pdrs):
-        decision_style = "green" if pdr.decision == Decision.PASS else "red"
-        # finding_count is not on the PDR — use exit code as a proxy for display
-        # (detailed finding counts will be surfaced in Step 3 bundle metadata)
-        exit_indicator = "0" if r.result.exit_code == 0 else str(r.result.exit_code)
+    for pdr in pdrs:
+        style = STYLES[pdr.decision]
         table.add_row(
-            r.scanner_name,
-            str(r.scanner_type),
-            f"[{decision_style}]{pdr.decision}[/{decision_style}]",
-            exit_indicator,
-            pdr.evidence_path,
+            pdr.scanner,
+            pdr.scanner_type,
+            f"[{style}]{pdr.decision}[/{style}]",
+            str(pdr.finding_count),
+            escape("\n".join([pdr.reason, *(f"Note: {note}" for note in pdr.notes)])),
         )
 
     console.print(table)
 
 
+def _print_bundle(bundle: BundleResult) -> None:
+    path = escape(str(bundle.path))
+    if bundle.signing_status == "signed":
+        console.print(f"[green]Bundle signed and written:[/green] {path}")
+    elif bundle.signing_status == "skipped":
+        console.print(f"[yellow]Bundle written (unsigned, --skip-signing):[/yellow] {path}")
+    else:
+        err_console.print(f"[red]Bundle written UNSIGNED (signing failed):[/red] {path}")
+        err_console.print(f"  Reason: {escape(bundle.signing_error or 'unknown')}")
+
+
+def _resolve_target(target: str, policy_from: Path | None) -> str:
+    """Make a local path absolute, because the scanners run in another folder."""
+    if not target.strip() or target.startswith("-"):
+        raise fail(f"not a scan target: {target!r}")
+    path = Path(target)
+    if not path.exists():
+        return target  # an image reference; if it is a typo, the scanners will fail on it
+    resolved = path.resolve()
+    if policy_from and policy_from.resolve().is_relative_to(resolved):
+        raise fail("--policy-from is inside the scan target, so the target controls the policy")
+    return str(resolved)
+
+
 def scan(
     ctx: typer.Context,
     target: Annotated[str, typer.Argument(help="Scan target: directory path or image reference.")],
-    output: Annotated[Path, typer.Option("--output", "-o", help="Destination path for the evidence bundle.")] = Path("evidence.zip"),
-    skip_signing: Annotated[bool, typer.Option("--skip-signing", help="Skip cosign signing (bundle is written unsigned).")] = False,
+    output: Annotated[
+        Path, typer.Option("--output", "-o", help="Destination path for the evidence bundle.")
+    ] = Path("evidence.zip"),
+    skip_signing: Annotated[
+        bool,
+        typer.Option("--skip-signing", help="Skip cosign signing (bundle is written unsigned)."),
+    ] = False,
+    signing_key: Annotated[
+        Path | None,
+        typer.Option("--signing-key", help="Sign with this cosign private key, not keyless."),
+    ] = None,
 ) -> None:
-    """Run all configured scanners against TARGET and produce Policy Decision Records."""
-    config = ctx.obj["config"]
-    executor = ToolExecutor()
+    """Scan TARGET, decide by policy, and write an evidence bundle.
 
-    console.print(f"[bold]Sentinel[/bold] scanning target: [cyan]{target}[/cyan]")
+    Exits 0 if the release may go ahead (PASS or WARNING_ACCEPTED), 1 otherwise.
+    """
+    # First of all, so that a run that stops early can't leave an older bundle to be
+    # mistaken for its own.
+    if output.is_file() or output.is_symlink():
+        output.unlink()
 
-    results = run_scan(config, target, executor)
+    policy = policy_or_exit(ctx)
+    resolved = _resolve_target(target, ctx.obj["policy_from"])
+    console.print(f"[bold]Sentinel[/bold] scanning target: [cyan]{escape(target)}[/cyan]")
 
-    # Build a PDR for every scan result
-    pdrs = build_all_pdrs(results, config.policy_version)
+    try:
+        target_hash = hash_target(resolved)
+    except OSError as e:
+        raise fail(f"cannot read the target: {e}") from None
 
-    _print_summary(results, pdrs)
+    # The scanners run in a folder that holds only the policy, so settings files in the
+    # scanned code (.trivyignore, trivy.yaml, ...) are not in their working directory.
+    with tempfile.TemporaryDirectory(prefix="sentinel-") as folder:
+        policy.write_to(Path(folder))
+        results = run_scan(policy.config, resolved, ToolExecutor(cwd=Path(folder)))
 
-    # Warn on stderr for any scanner that exited non-zero
-    for r in results:
-        if r.result.exit_code != 0:
-            err_console.print(
-                f"[yellow]Warning:[/yellow] {r.scanner_name} exited {r.result.exit_code}"
-            )
-            if r.result.stderr:
-                err_console.print(f"  stderr: {r.result.stderr.strip()[:200]}")
+    pdrs = build_all_pdrs(results, policy, target_hash)
 
-    # Build the evidence bundle. The bundle is always written — even when scanners
-    # fail — so auditors have a complete record of what ran and what was decided.
-    bundle = build_bundle(results, pdrs, config.policy_version, executor, output, skip_signing)
-
-    if bundle.signing_status == "signed":
-        console.print(f"[green]Bundle signed and written:[/green] {bundle.path}")
-    elif bundle.signing_status == "skipped":
-        console.print(f"[yellow]Bundle written (unsigned, --skip-signing):[/yellow] {bundle.path}")
-    else:
-        err_console.print(f"[red]Bundle written UNSIGNED (signing failed):[/red] {bundle.path}")
-        if bundle.signing_error:
-            err_console.print(f"  Reason: {bundle.signing_error}")
-
-    # Determine exit code — collect all failure conditions before exiting so the
-    # user sees the full picture in one run rather than one error at a time.
-    exit_code = 0
-
-    # Fail the process only if a *required* scanner received a FAIL PDR
-    required_names = {s.name for s in config.scanners if s.required}
-    failed_required = [
-        r for r, pdr in zip(results, pdrs)
-        if r.scanner_name in required_names and pdr.decision == Decision.FAIL
-    ]
-    if failed_required:
-        names = ", ".join(r.scanner_name for r in failed_required)
-        err_console.print(
-            f"\n[red]Policy failed.[/red] Required scanner(s) produced FAIL PDR: {names}"
+    # The bundle is always written — even when scanners fail — so auditors have a
+    # complete record of what ran and what was decided.
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        bundle = build_bundle(
+            results, pdrs, policy, ToolExecutor(), output, skip_signing, signing_key
         )
-        exit_code = 1
+    except OSError as e:
+        raise fail(f"cannot write the bundle: {e}") from None
+
+    print_summary(pdrs)
+    _print_bundle(bundle)
+
+    verdict = overall_verdict(policy, pdrs)
+    console.print(f"Gate: [{STYLES[verdict]}]{verdict}[/{STYLES[verdict]}]")
+    if verdict == Decision.FAIL:
+        required = {scanner.name for scanner in policy.config.scanners if scanner.required}
+        failed = [p.scanner for p in pdrs if p.decision == Decision.FAIL and p.scanner in required]
+        err_console.print(
+            f"[red]Policy failed.[/red] Required scanner(s) produced FAIL PDR: {', '.join(failed)}"
+        )
 
     # An unexpected signing failure (not an intentional --skip-signing) is also fatal
-    if bundle.signing_status == "failed":
-        exit_code = 1
-
-    raise typer.Exit(code=exit_code)
+    if verdict == Decision.FAIL or bundle.signing_status == "failed":
+        raise typer.Exit(code=1)

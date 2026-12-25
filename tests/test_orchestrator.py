@@ -141,3 +141,20 @@ class TestRunScan:
         results = run_scan(config, ".", executor)
 
         assert results[0].result is execution
+
+    @pytest.mark.parametrize("name", [".checkov.yaml", ".checkov.yml"])
+    def test_checkov_is_not_started_on_a_target_that_would_configure_it(
+        self, tmp_path, name: str
+    ) -> None:
+        """Its settings file can skip checks, and can make checkov import the target's Python."""
+        (tmp_path / name).write_text("external-checks-dir: [checks]")
+        config = _make_config([
+            ScannerConfig(name="checkov", command=["checkov", "{target}"], type=ScannerType.IAC),
+        ])
+        executor = self._make_mock_executor([])
+
+        (result,) = run_scan(config, str(tmp_path), executor)
+
+        executor.execute.assert_not_called()
+        assert result.result.exit_code == 126
+        assert name in result.result.stderr

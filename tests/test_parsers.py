@@ -14,7 +14,7 @@ from sentinel.core.parsers.checkov import CheckovParser
 from sentinel.core.parsers.semgrep import SemgrepParser
 from sentinel.core.parsers.syft import SyftParser
 from sentinel.core.parsers.trivy import TrivyParser
-
+from sentinel.models.finding import Finding
 
 # ---------------------------------------------------------------------------
 # Semgrep
@@ -59,11 +59,12 @@ class TestSemgrepParser:
         result = self.parser.parse(json.dumps({"errors": []}), exit_code=0)
         assert result.is_error is True
 
-    def test_raw_findings_populated(self) -> None:
-        findings = [{"check_id": "rule1"}]
-        stdout = json.dumps({"results": findings})
+    def test_finding_is_translated(self) -> None:
+        stdout = json.dumps({
+            "results": [{"check_id": "rule1", "path": "a.py", "extra": {"severity": "WARNING"}}]
+        })
         result = self.parser.parse(stdout, exit_code=1)
-        assert result.raw_findings == findings
+        assert result.findings == (Finding(id="rule1", severity="medium", package="a.py"),)
 
 
 # ---------------------------------------------------------------------------
@@ -90,8 +91,8 @@ class TestTrivyParser:
     def test_vulnerabilities_counted(self) -> None:
         stdout = json.dumps({
             "Results": [
-                {"Target": "layer1", "Vulnerabilities": [{"VulnID": "CVE-1"}, {"VulnID": "CVE-2"}]},
-                {"Target": "layer2", "Vulnerabilities": [{"VulnID": "CVE-3"}]},
+                {"Target": "layer1", "Vulnerabilities": [{"PkgName": "a"}, {"PkgName": "b"}]},
+                {"Target": "layer2", "Vulnerabilities": [{"PkgName": "c"}]},
             ]
         })
         result = self.parser.parse(stdout, exit_code=1)
@@ -162,11 +163,19 @@ class TestCheckovParser:
         assert result.is_error is True
 
     def test_missing_failed_checks_key(self) -> None:
-        # Unexpected schema — should not crash, treat as 0 failures
-        stdout = json.dumps({"results": {}})
+        # Unexpected schema — we can't tell what was checked, so it is not a clean scan
+        result = self.parser.parse(json.dumps({"results": {}}), exit_code=0)
+        assert result.is_error is True
+
+    def test_nothing_to_check(self) -> None:
+        # What checkov 3.2.513 prints when the folder has no IaC files
+        stdout = json.dumps({
+            "passed": 0, "failed": 0, "skipped": 0, "parsing_errors": 0,
+            "resource_count": 0, "checkov_version": "3.2.513",
+        })
         result = self.parser.parse(stdout, exit_code=0)
-        assert result.finding_count == 0
         assert result.is_error is False
+        assert result.tool_version == "3.2.513"
 
 
 # ---------------------------------------------------------------------------

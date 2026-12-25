@@ -1,17 +1,21 @@
 name: Sentinel Policy Scan
 
+# Judges a pull request. The branch supplies the code to be judged and nothing else: Sentinel,
+# sentinel.yaml, the semgrep rules and the scanner versions all come from the base branch.
+# A change to the policy therefore takes effect once it is merged, not in its own PR.
+#
+# This job has no signing token, so its bundle is unsigned. evidence.yml signs on main.
+# What this cannot stop: a PR that edits this file. See "What it does not prove" in the README.
+
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
-  push:
+    # Only PRs into main: otherwise an author could open one against a branch of their own that
+    # holds a lax policy, get a green check, and then retarget it. "edited" covers retargeting.
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
 
-# id-token: write is required for cosign keyless OIDC signing.
-# GitHub does NOT grant OIDC tokens to fork PR workflows — sentinel
-# detects this and passes --skip-signing automatically (see step below).
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   sentinel-scan:
@@ -19,109 +23,52 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Checkout the policy and Sentinel (base branch)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
-          # Full history allows semgrep to diff against the base branch
-          fetch-depth: 0
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          persist-credentials: false
+
+      - name: Checkout the code to be judged (pull request)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          path: candidate
+          persist-credentials: false
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
-          cache: pip
 
       - name: Install Sentinel
-        run: pip install -e .
+        run: pip install ./trusted
 
-      # ── Security tool installation ──────────────────────────────────────
-      # Versions are pinned. Update them deliberately via a separate PR
-      # so version bumps are visible in the audit trail.
+      - name: Install scanners
+        uses: ./trusted/.github/actions/install-scanners
 
-      # semgrep pins click~=8.1.8 which conflicts with typer's click>=8.2 requirement.
-      # Install semgrep in an isolated venv so it cannot downgrade sentinel's click.
-      - name: Install semgrep
-        run: |
-          python -m venv /opt/semgrep-env
-          /opt/semgrep-env/bin/pip install semgrep==1.157.0
-          echo "/opt/semgrep-env/bin" >> $GITHUB_PATH
-
-      - name: Install checkov
-        run: pip install checkov==3.2.513
-
-      - name: Install trivy
-        run: |
-          TRIVY_VERSION="0.69.3"
-          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.deb" \
-            -o /tmp/trivy.deb
-          sudo dpkg -i /tmp/trivy.deb
-
-      - name: Install syft
-        run: |
-          SYFT_VERSION="1.42.3"
-          curl -fsSL "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz" \
-            -o /tmp/syft.tar.gz
-          sudo tar -xzf /tmp/syft.tar.gz -C /usr/local/bin syft
-
-      - name: Install cosign
-        uses: sigstore/cosign-installer@dc72c7d5c4d10cd6bcb8cf6e3fd625a9e5e537da  # v3.7.0
-        with:
-          cosign-release: "v2.4.1"
-
-      # ── Signing mode detection ──────────────────────────────────────────
-      # Fork PRs do not receive an OIDC token from GitHub — cosign keyless
-      # signing will always fail in that context. Detect it early and set
-      # a flag so the scan step can pass --skip-signing gracefully.
-
-      - name: Detect signing mode
-        id: signing
-        run: |
-          if [[ "${{ github.event_name }}" == "pull_request" && \
-                "${{ github.event.pull_request.head.repo.fork }}" == "true" ]]; then
-            echo "skip_signing=true" >> "$GITHUB_OUTPUT"
-            echo "Signing SKIPPED — fork PR, OIDC token not available."
-          else
-            echo "skip_signing=false" >> "$GITHUB_OUTPUT"
-            echo "Signing ENABLED."
-          fi
-
-      # ── Sentinel scan ───────────────────────────────────────────────────
       # continue-on-error: true — do not fail the job here. We must upload
-      # the evidence bundle before surfacing the failure (step below).
-
+      # the evidence bundle before surfacing the failure (last step).
       - name: Run Sentinel scan
         id: sentinel
         continue-on-error: true
-        env:
-          COSIGN_YES: "true"
         run: |
-          SIGNING_FLAG=""
-          if [[ "${{ steps.signing.outputs.skip_signing }}" == "true" ]]; then
-            SIGNING_FLAG="--skip-signing"
-          fi
-          sentinel scan . --output evidence.zip $SIGNING_FLAG
+          sentinel --policy-from trusted scan candidate \
+            --output "$RUNNER_TEMP/evidence.zip" --skip-signing
 
-      # ── Evidence bundle upload ──────────────────────────────────────────
       # Always upload — auditors need the bundle regardless of pass/fail.
-      # Named by commit SHA so bundles from multiple runs are distinguishable.
-
+      # Taken from the runner's temp folder, where the branch cannot have put a file.
       - name: Upload evidence bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()
         with:
           name: evidence-bundle-${{ github.sha }}
-          path: evidence.zip
+          path: ${{ runner.temp }}/evidence.zip
           retention-days: 90
-          # Upload even when evidence.zip doesn't exist (e.g. preflight failed
-          # before the bundle could be written) — if-no-files-found: warn
-          # keeps the job from erroring on the upload step itself.
           if-no-files-found: warn
 
-      # ── Enforce sentinel exit code ──────────────────────────────────────
-      # Now that the bundle is uploaded, propagate the sentinel failure.
-
       - name: Enforce policy gate
-        if: steps.sentinel.outcome == 'failure'
+        if: always() && steps.sentinel.outcome != 'success'
         run: |
           echo "::error::Sentinel policy scan failed. Download the evidence bundle for details."
           exit 1

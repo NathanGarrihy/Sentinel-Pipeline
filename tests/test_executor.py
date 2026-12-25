@@ -1,55 +1,58 @@
 import hashlib
-import subprocess
+import sys
+import time
 from unittest.mock import MagicMock
 
 from sentinel.core.executor import ExecutorProtocol, ToolExecutor
 from sentinel.models.execution import ExecutionResult
 
 
+def _python(code: str) -> list[str]:
+    return [sys.executable, "-c", code]
+
+
 class TestToolExecutor:
-    def test_execute_returns_correct_result(self, mocker) -> None:
-        mock_result = MagicMock()
-        mock_result.stdout = "hello world"
-        mock_result.returncode = 0
-        mocker.patch("sentinel.core.executor.subprocess.run", return_value=mock_result)
+    """These run real processes: what matters is what the operating system does."""
 
-        executor = ToolExecutor()
-        result = executor.execute(["echo", "hello world"])
+    def test_execute_returns_correct_result(self) -> None:
+        result = ToolExecutor().execute(_python("print('hello'); import sys; sys.exit(3)"))
+        assert result.stdout == "hello\n"
+        assert result.exit_code == 3
+        assert result.output_hash == hashlib.sha256(b"hello\n").hexdigest()
 
-        expected_hash = hashlib.sha256("hello world".encode()).hexdigest()
-        assert result.stdout == "hello world"
-        assert result.exit_code == 0
-        assert result.output_hash == expected_hash
+    def test_arguments_are_not_seen_by_a_shell(self) -> None:
+        code = "import sys; print(sys.argv[1])"
+        result = ToolExecutor().execute([*_python(code), "$(id); echo x"])
+        assert result.stdout == "$(id); echo x\n"
 
-    def test_execute_passes_correct_args(self, mocker) -> None:
-        mock_result = MagicMock()
-        mock_result.stdout = ""
-        mock_result.returncode = 0
-        mock_run = mocker.patch(
-            "sentinel.core.executor.subprocess.run", return_value=mock_result
+    def test_output_is_kept_byte_for_byte(self) -> None:
+        printed = b"a\r\nb\xff\x00"
+        code = f"import sys; sys.stdout.buffer.write({printed!r})"
+        result = ToolExecutor().execute(_python(code))
+        assert result.stdout_bytes == printed
+        assert result.output_hash == hashlib.sha256(printed).hexdigest()
+
+    def test_missing_tool_is_a_result_not_an_exception(self) -> None:
+        result = ToolExecutor().execute(["__sentinel_nonexistent__"])
+        assert result.exit_code == 127
+        assert "__sentinel_nonexistent__" in result.stderr
+
+    def test_timeout_kills_the_tool_and_its_children(self) -> None:
+        """A child that keeps the output pipe open would otherwise hang the gate."""
+        code = (
+            "import subprocess, sys; print('partial', flush=True);"
+            "subprocess.run([sys.executable, '-c', 'import time; time.sleep(30)'])"
         )
+        started = time.monotonic()
+        result = ToolExecutor(timeout=1).execute(_python(code))
+        assert time.monotonic() - started < 10
+        assert result.exit_code == 124
+        assert result.stdout == "partial\n"
+        assert "killed after 1 seconds" in result.stderr
 
-        executor = ToolExecutor()
-        executor.execute(["trivy", "image", "myapp:latest"])
-
-        mock_run.assert_called_once_with(
-            ["trivy", "image", "myapp:latest"],
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-
-    def test_nonzero_exit_code(self, mocker) -> None:
-        mock_result = MagicMock()
-        mock_result.stdout = "error output"
-        mock_result.returncode = 1
-        mocker.patch("sentinel.core.executor.subprocess.run", return_value=mock_result)
-
-        executor = ToolExecutor()
-        result = executor.execute(["false"])
-
-        assert result.exit_code == 1
-        assert result.stdout == "error output"
+    def test_runs_in_the_given_folder(self, tmp_path) -> None:
+        result = ToolExecutor(cwd=tmp_path).execute(_python("import os; print(os.getcwd())"))
+        assert result.stdout.strip() == str(tmp_path.resolve())
 
 
 class TestExecutorProtocol:
