@@ -1,7 +1,9 @@
+import contextlib
 import hashlib
 import os
 import signal
 import subprocess
+import sys
 from pathlib import Path
 from typing import Protocol
 
@@ -11,6 +13,9 @@ from sentinel.models.execution import ExecutionResult
 EXIT_TIMEOUT = 124
 EXIT_NOT_RUN = 126
 EXIT_NOT_FOUND = 127
+
+# Seconds to wait for the output of a tool that was killed.
+KILL_GRACE = 5
 
 
 class ExecutorProtocol(Protocol):
@@ -63,8 +68,30 @@ class ToolExecutor:
         try:
             stdout, stderr = process.communicate(timeout=self._timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            stdout, stderr = process.communicate()
+            _kill_tree(process)
+            try:
+                stdout, stderr = process.communicate(timeout=KILL_GRACE)
+            except subprocess.TimeoutExpired:
+                # Something the tool started got away and still holds the output open.
+                stdout, stderr = b"", b"output lost: a process the tool started is still running"
             stderr += f"\nkilled after {self._timeout:g} seconds".encode()
             return make_result(stdout, stderr, EXIT_TIMEOUT)
         return make_result(stdout, stderr, process.returncode)
+
+
+def _kill_tree(process: subprocess.Popen[bytes]) -> None:
+    """Kill a tool and what it started. Never raises: a timeout has to become a result."""
+    if sys.platform == "win32":
+        # Windows has no process groups to kill. taskkill follows parent to child, so it has to
+        # run while the tool is alive. The full path keeps PATH from supplying another taskkill.
+        taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(
+                [str(taskkill), "/T", "/F", "/PID", str(process.pid)],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=KILL_GRACE, check=False,
+            )
+        with contextlib.suppress(OSError):
+            process.kill()  # in case taskkill could not run
+    else:
+        with contextlib.suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)
