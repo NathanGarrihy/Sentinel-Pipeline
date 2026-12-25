@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from sentinel.core.pdr_factory import build_all_pdrs, judge, overall_verdict
+from sentinel.models.finding import Finding
 from sentinel.models.pdr import Decision
 from tests.helpers import TARGET_HASH, make_policy, make_scan_result
 
@@ -27,7 +28,7 @@ accepted_risks:
 
 def _judge(fixture: str, rules: str = "", exit_code: int = 0, today: date = TODAY):
     name = fixture.partition("-")[0]
-    report = (FIXTURES / f"{fixture}.json").read_text()
+    report = (FIXTURES / f"{fixture}.json").read_text(encoding="utf-8")
     policy = make_policy(rules, scanners=(name,))
     return judge(make_scan_result(name, report, exit_code), policy, today)
 
@@ -59,6 +60,18 @@ class TestRealReports:
     def test_file_paths_are_relative_to_the_target(self) -> None:
         (finding,) = _judge("semgrep").over_threshold
         assert finding.package == "app.py"
+
+    def test_a_vulnerability_keeps_everything_the_policy_matches_on(self) -> None:
+        assert _judge("trivy-vulnerabilities").over_threshold == (
+            Finding(
+                id="CVE-2020-14343",
+                severity="critical",
+                package="PyYAML",
+                version="5.3.1",
+                purl="pkg:pypi/pyyaml@5.3.1",
+                aliases=("GHSA-8q59-q68h-6hv4",),
+            ),
+        )
 
 
 class TestThresholds:
@@ -94,7 +107,9 @@ class TestAcceptedRisks:
     def test_does_not_cover_other_findings(self) -> None:
         judgement = _judge("trivy-vulnerabilities", "fail_on: {sca: medium}" + ACCEPT_PYYAML)
         assert judgement.decision == Decision.FAIL
-        assert [f.id for f in judgement.over_threshold] == ["CVE-2024-35195"]
+        assert [f.id for f in judgement.over_threshold] == [
+            "CVE-2024-35195", "CVE-2024-47081", "CVE-2026-25645"
+        ]
         assert len(judgement.accepted) == 1
 
     def test_does_not_rescue_a_scan_that_broke(self) -> None:
