@@ -1,30 +1,103 @@
 # 🛡️ SENTINEL PIPELINE
 **Policy-Enforced, Evidence-Producing Software Delivery**
 
-Sentinel is an opinionated delivery control plane designed for environments where proof, governance, and non-repudiation are mandatory requirements.
+Sentinel runs security scanners, judges their findings against a policy file, and blocks the release or lets it through. It writes down each decision, with the evidence and the policy behind it, in a bundle that can be signed and checked again later.
 
 ## 🛑 The Problem
-Modern CI/CD pipelines prioritize velocity over verification. They fail regulated audits because they:
-* Run scans without recording the decision rationale.
+CI pipelines often fail audits, and sometimes fail at security, because they:
+* Run scans without recording the decision rationale. A scanner that exits 0 with ten criticals in its report looks like a pass.
 * Block builds without preserving evidence for auditors.
-* Conflate **Execution Authority** (the CI) with **Policy Authority** (the Rules).
+* Conflate **Execution Authority** (the CI) with **Policy Authority** (the Rules): a pull request can edit the rules that judge it.
 
 ## ✅ The Solution: PDRs & Gatekeepers
-Sentinel enforces policy-driven delivery by strictly separating:
-1. **Execution:** CI runners (ephemeral and untrusted).
-2. **Policy:** Versioned, immutable rulesets.
-3. **Decision:** Signed **Policy Decision Records (PDR)**.
-4. **Evidence:** Tamper-evident artifacts.
+```mermaid
+flowchart LR
+    P["Policy (base branch)<br/>sentinel.yaml, rules, VEX"] --> J
+    C["Code to judge<br/>(pull request)"] --> S["Scanners<br/>semgrep, trivy, checkov, syft"]
+    P --> S
+    S -->|raw reports| J["judge()"]
+    J --> R["Decision records<br/>PASS / WARNING_ACCEPTED / FAIL"]
+    R --> B["evidence.zip<br/>records + raw reports + policy + manifest"]
+    B -->|cosign| G["signed bundle"]
+    G --> V["sentinel verify<br/>hashes, judge() again, signature"]
+    V --> D["deploy"]
+```
+
+* **Decisions come from findings.** The exit code only says whether the scanner ran. A scanner that crashed, timed out or printed something unexpected is a FAIL.
+* **Risks can be accepted, but not silently.** An entry in `sentinel.yaml` names one finding, one package or file, a reason, an approver and an expiry date. An [OpenVEX](https://openvex.dev) statement by a trusted author works too. Both give `WARNING_ACCEPTED`, and the record says who accepted what, and why.
+* **Each Policy Decision Record (PDR)** holds hashes of what was scanned, of the policy and of the raw report, the command that ran, the findings that count, and the reason in one sentence.
+* **The bundle can be re-judged.** `sentinel verify` recomputes every hash, repeats every decision from the raw reports and the policy inside the bundle, and checks the signature.
+
+## Try it in two minutes
+You need Python 3.12+, and [semgrep](https://semgrep.dev), [trivy](https://trivy.dev) and [syft](https://github.com/anchore/syft) in your `PATH` (checkov is optional; the versions CI uses are in `.github/actions/install-scanners`).
+
+```bash
+pip install -e .
+
+mkdir -p /tmp/demo && echo 'eval(input())' > /tmp/demo/app.py
+sentinel --skip-preflight scan /tmp/demo --skip-signing     # FAIL, exit 1
+sentinel verify evidence.zip                                # consistent, but unsigned: exit 3
+```
+
+To accept the finding, add this at the end of `sentinel.yaml` (in line with `fail_on:`) and scan again. The gate says `WARNING_ACCEPTED` and exits 0.
+
+```yaml
+    accepted_risks:
+      - id: dangerous-eval
+        package: app.py        # package name, or file path if the finding is not about a package
+        reason: Demo only.
+        approver: Your Name
+        expires: 2027-03-31    # last day it holds; after that, FAIL
+```
+
+To see a signature checked without a CI identity, use a key pair:
+
+```bash
+cosign generate-key-pair
+sentinel scan /tmp/demo --signing-key cosign.key
+sentinel verify evidence.zip --key cosign.pub --target /tmp/demo
+```
+
+`verify` exits 0 only if the bundle is intact, signed by the signer you named, and its gate let the release through. Otherwise: 1 not intact or wrong signature, 3 unsigned or no signer named, 4 genuine but the gate said FAIL.
+
+Write the bundle outside the scanned folder (`-o`) if you want to use `--target` afterwards, or the bundle itself changes the folder's hash.
+
+## Policy
+Everything is in `sentinel.yaml`; a misspelt key is an error.
+
+| Setting | Meaning |
+| :--- | :--- |
+| `scanners[].required` | `false` makes a scanner advisory: its FAIL is recorded, but doesn't block |
+| `policy.fail_on` | Lowest severity that blocks, per scanner type. Default `high`. Unknown severity always blocks |
+| `policy.accepted_risks` | See above. All five fields are mandatory |
+| `policy.vex.files`, `trusted_authors` | OpenVEX 0.2.0 documents, and whose statements count. Only `not_affected`, with a justification, for the exact package version |
+| `policy.vex.require_proof` | Also demand the evidence file that the statement names by hash (`proveit:evidence-sha256=…`, `proveit:approved-by=…`). It goes into the bundle |
 
 ## 🏗️ The Trust Model
 | Domain | Trust Level | Responsibility |
 | :--- | :--- | :--- |
-| **CI Runner** | Ephemeral | Executes tasks; cannot authorize deployment. |
-| **Sentinel Engine** | High Trust | Generates and signs PDRs based on policy. |
-| **Artifact Store** | Immutable | Retains evidence bundles. |
+| **Pull request** | Untrusted | Supplies the code to be judged, and nothing else. |
+| **Base branch** | Trusted | Supplies Sentinel, the policy, the rules and the scanner versions (`--policy-from`). |
+| **CI Runner** | Trusted for one job | Runs the scan. Only the job on `main` can sign. |
+| **Evidence bundle** | Checked, not trusted | `sentinel verify` before relying on it. |
+
+A pull request can't weaken the gate by editing `sentinel.yaml` or the rules, with ignore files (`.semgrepignore`, `.trivyignore`, `trivy.yaml`, `.checkov.yaml`) or with `nosemgrep` comments. A policy change takes effect once it is merged.
+
+### What it does not prove
+* **A pull request can edit the workflow file itself.** Nothing inside the repository can stop that. Require review for `.github/` (CODEOWNERS plus branch protection), or run the workflow from an organisation ruleset.
+* **A signature says who made the bundle, not that the scan was good.** If the runner or a scanner is compromised, the evidence is too. `verify` can't recompute the exit codes, the time, or (without `--target`) the hash of what was scanned.
+* **An unsigned bundle proves nothing about its origin.** Pull request bundles are unsigned, because code from a branch must not run beside a signing token. Bundles from `main` are signed keyless; verify those with `--issuer https://token.actions.githubusercontent.com` and `--identity https://github.com/<owner>/<repo>/.github/workflows/evidence.yml@refs/heads/main`.
+* **PASS means the scanners found nothing over the threshold.** They miss things, and the rules in `.semgrep.yml` are a small Python set. Code that semgrep can't parse is noted in the record, not blocked.
+* **An accepted code finding covers its rule in the whole file.** A second `eval` in the same file is accepted too.
+* **`author` in a VEX file is only text.** What makes it count is that the file is in the policy folder, which only reviewed changes reach. The statement's product is not checked against yours, only the vulnerable package is.
+* **For an image given by tag, `input_hash` covers the name, not the content.** The record says so (`reference-only`). Scan by digest to pin the content.
+* **`#checkov:skip` comments** are listed in the record, not blocked.
+* **Rules fetched from a registry** (`--config p/python`) are not in the policy hash. Use rule files.
 
 ## 🚀 Technical Stack
 * **Orchestration:** GitHub Actions
 * **Application:** Python 3.12 CLI (Typer, Pydantic)
 * **Planned (not yet built):** FastAPI service, Docker packaging, Terraform / LocalStack environment
 * **Security Tools:** Semgrep, Trivy, Syft, Checkov, Cosign
+
+Development: `pip install -e ".[dev]"`, then `ruff check . && mypy && pytest`. `tests/redteam/` tries to get a bad release past the real CLI.

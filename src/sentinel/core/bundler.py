@@ -1,32 +1,35 @@
 """Evidence bundle builder for Sentinel.
 
 Takes the outputs of the scanner orchestrator and PDR factory and assembles
-the tamper-evident evidence.zip bundle defined in Rule C.
+the evidence.zip bundle defined in Rule C.
 
 Bundle layout:
     /
-    ├── manifest.json         # Root of Trust: SHA-256 hashes of all PDR files
-    ├── signing_status.json   # "signed" | "failed" | "skipped" + reason
-    ├── signature.sig         # Cosign detached signature (present only when signed)
-    ├── pdr/                  # Policy Decision Records
+    ├── manifest.json                 # Root of Trust: SHA-256 of every file below, and the verdict
+    ├── signature.cosign-bundle.json  # Signature over manifest.json (only when signed)
+    ├── signing_status.json           # "signed" | "failed" | "skipped" + reason (information only)
+    ├── pdr/                          # Policy Decision Records
     │   └── pdr-{name}.json
-    └── raw/                  # Raw scanner stdout (evidence)
-        └── {name}-output.json
+    ├── raw/                          # What each scanner printed, byte for byte
+    │   ├── {name}-output.json
+    │   └── {name}-stderr.txt
+    └── policy/                       # What judged: sentinel.yaml, rules, VEX, evidence
 
 Design decisions:
-    - Manifest hashes PDR files only (Phase 2). Raw output hashes deferred to Phase 3.
-    - Signing is keyless (OIDC via cosign). --skip-signing bypasses it cleanly.
+    - The manifest covers every file except itself and the two signing files. Signing the
+      manifest therefore signs everything. The signing files are written after the manifest,
+      so they cannot be in it; `sentinel verify` never takes signing_status.json's word.
+    - signature.cosign-bundle.json is cosign's own bundle format: the signature and, when
+      keyless, the Fulcio certificate and the Rekor log entry. A bare signature could not be
+      checked later: keyless keys are thrown away.
+    - Signing is keyless (OIDC via cosign) unless a key is given. --skip-signing bypasses it.
     - Signing failure does NOT abort bundle creation — outcome is recorded in
       signing_status.json and the caller receives a non-"signed" BundleResult.
-    - Zip is written atomically: staged to .tmp, then Path.replace() to final path.
-    - evidence_path convention in PDRs ("raw/{name}-output.json") is set by
-      pdr_factory.py and must match the paths written in Stage 1 exactly.
-    - PDR filenames use scanner name (not type) to avoid collisions when two
-      scanners share the same type (e.g. two SAST tools in one config).
+    - The zip is written to a new temporary file beside output_path, then moved into place.
 """
 
-import hashlib
 import json
+import os
 import tempfile
 import zipfile
 from dataclasses import dataclass
@@ -34,9 +37,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from sentinel import __version__
 from sentinel.core.executor import ExecutorProtocol
-from sentinel.models.pdr import PolicyDecisionRecord
+from sentinel.core.hashing import sha256_hex
+from sentinel.core.pdr_factory import evidence_path, overall_verdict
+from sentinel.core.policy import Policy
+from sentinel.models.pdr import PDR_SCHEMA_VERSION, PolicyDecisionRecord
 from sentinel.models.scan_result import ScanResult
+
+MANIFEST = "manifest.json"
+SIGNATURE = "signature.cosign-bundle.json"
+SIGNING_STATUS = "signing_status.json"
+
+SigningStatus = Literal["signed", "failed", "skipped"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,131 +57,113 @@ class BundleResult:
     """Result of a build_bundle() call.
 
     Attributes:
-        path:           Absolute path to the written evidence.zip.
-        signing_status: "signed"  — cosign succeeded; signature.sig is in the zip.
-                        "failed"  — cosign ran but returned a non-zero exit code.
+        path:           Path to the written evidence.zip.
+        signing_status: "signed"  — cosign succeeded; its bundle file is in the zip.
+                        "failed"  — cosign ran but did not produce a signature.
                         "skipped" — --skip-signing was passed; cosign was not invoked.
         signing_error:  Human-readable reason for failure. None when signed or skipped.
     """
 
     path: Path
-    signing_status: Literal["signed", "failed", "skipped"]
+    signing_status: SigningStatus
     signing_error: str | None = None
+
+
+def pdr_path(scanner_name: str) -> str:
+    return f"pdr/pdr-{scanner_name}.json"
+
+
+def stderr_path(scanner_name: str) -> str:
+    return f"raw/{scanner_name}-stderr.txt"
 
 
 def build_bundle(
     scan_results: list[ScanResult],
     pdrs: list[PolicyDecisionRecord],
-    policy_version: str,
+    policy: Policy,
     executor: ExecutorProtocol,
     output_path: Path,
     skip_signing: bool = False,
+    signing_key: Path | None = None,
 ) -> BundleResult:
-    """Assemble a tamper-evident evidence bundle from scanner results and PDRs.
-
-    Stages:
-        1. Write raw scanner stdout  → staging/raw/{name}-output.json
-        2. Serialize PDRs            → staging/pdr/pdr-{name}.json
-        3. Build manifest.json with SHA-256 hashes of PDR files (Root of Trust)
-        4. Attempt cosign signing of manifest.json (skipped if skip_signing=True)
-        5. Write signing_status.json recording the outcome
-        6. Zip staging directory atomically to output_path
+    """Assemble an evidence bundle from scanner results and PDRs.
 
     Args:
-        scan_results:   One ScanResult per scanner, in config order.
-        pdrs:           One PDR per scan result, in the same order.
-        policy_version: From SentinelConfig — recorded verbatim in manifest.json.
-        executor:       ExecutorProtocol used to invoke cosign (Rule A — no raw subprocess).
-        output_path:    Destination path for the evidence.zip file.
-        skip_signing:   If True, skip cosign entirely (signing_status = "skipped").
+        scan_results: One ScanResult per scanner, in config order.
+        pdrs:         One PDR per scan result, in the same order.
+        policy:       The policy that judged them; its files go into the bundle.
+        executor:     ExecutorProtocol used to invoke cosign (Rule A — no raw subprocess).
+        output_path:  Destination path for the evidence.zip file.
+        skip_signing: If True, skip cosign entirely (signing_status = "skipped").
+        signing_key:  Cosign private key. None means keyless.
 
     Returns:
         BundleResult describing the output path and signing outcome.
     """
-    with tempfile.TemporaryDirectory() as _staging:
-        staging = Path(_staging)
-        raw_dir = staging / "raw"
-        pdr_dir = staging / "pdr"
-        raw_dir.mkdir()
-        pdr_dir.mkdir()
+    files = {f"policy/{name}": data for name, data in policy.files.items()}
+    for scan_result, pdr in zip(scan_results, pdrs, strict=True):
+        name = scan_result.scanner_name
+        files[evidence_path(name)] = scan_result.result.stdout_bytes
+        files[stderr_path(name)] = scan_result.result.stderr_bytes
+        files[pdr_path(name)] = pdr.model_dump_json(indent=2).encode()
 
-        # --- Stage 1: Raw scanner output ---
-        # Write stdout verbatim. An empty string produces an empty file, which is
-        # intentional — the evidence_path referenced in the PDR must exist in the
-        # bundle even when the scanner crashed before producing output.
-        for sr in scan_results:
-            (raw_dir / f"{sr.scanner_name}-output.json").write_text(
-                sr.result.stdout, encoding="utf-8"
-            )
+    manifest = {
+        "schema_version": PDR_SCHEMA_VERSION,
+        "sentinel_version": __version__,
+        "policy_version": policy.config.policy_version,
+        "policy_sha256": policy.sha256,
+        "verdict": overall_verdict(policy, pdrs),
+        "timestamp": datetime.now(UTC).isoformat(),
+        "files": {name: sha256_hex(data) for name, data in sorted(files.items())},
+    }
+    files[MANIFEST] = json.dumps(manifest, indent=2).encode()
 
-        # --- Stage 2: PDR serialization ---
-        for sr, pdr in zip(scan_results, pdrs):
-            (pdr_dir / f"pdr-{sr.scanner_name}.json").write_text(
-                pdr.model_dump_json(indent=2), encoding="utf-8"
-            )
+    status: SigningStatus = "skipped"
+    error: str | None = None
+    if not skip_signing:
+        tool = policy.config.signing.tool
+        signature, error = _sign(files[MANIFEST], tool, signing_key, executor)
+        status = "signed" if signature else "failed"
+        if signature:
+            files[SIGNATURE] = signature
+    files[SIGNING_STATUS] = json.dumps({"status": status, "reason": error}, indent=2).encode()
 
-        # --- Stage 3: manifest.json (Root of Trust) ---
-        # Hashes are computed from bytes on disk (not the in-memory object) so the
-        # manifest accurately reflects exactly what will be sealed into the zip.
-        pdr_hashes: dict[str, str] = {}
-        for sr in scan_results:
-            pdr_file = pdr_dir / f"pdr-{sr.scanner_name}.json"
-            pdr_hashes[f"pdr/pdr-{sr.scanner_name}.json"] = hashlib.sha256(
-                pdr_file.read_bytes()
-            ).hexdigest()
+    _write_zip(files, output_path)
+    return BundleResult(path=output_path, signing_status=status, signing_error=error)
 
-        manifest = {
-            "policy_version": policy_version,
-            "timestamp": datetime.now(UTC).isoformat(),
-            "pdrs": pdr_hashes,
-        }
-        manifest_path = staging / "manifest.json"
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
-        # --- Stage 4: Cosign signing ---
-        signing_status: Literal["signed", "failed", "skipped"]
-        signing_error: str | None = None
-
-        if skip_signing:
-            signing_status = "skipped"
-        else:
-            sig_path = staging / "signature.sig"
-            exec_result = executor.execute([
-                "cosign", "sign-blob",
-                "--output-signature", str(sig_path),
-                str(manifest_path),
-            ])
-            if exec_result.exit_code == 0:
-                signing_status = "signed"
-            else:
-                signing_status = "failed"
-                # Prefer stderr for the error message; fall back to the exit code
-                # so signing_error is always a non-empty string on failure.
-                signing_error = (
-                    exec_result.stderr.strip()
-                    or f"cosign exited {exec_result.exit_code}"
-                )
-
-        # --- Stage 5: signing_status.json ---
-        # Always written — auditors need explicit proof of why signature.sig may
-        # be absent, and CI tooling can parse this without inspecting exit codes.
-        (staging / "signing_status.json").write_text(
-            json.dumps({"status": signing_status, "reason": signing_error}, indent=2),
-            encoding="utf-8",
+def _sign(
+    manifest: bytes, tool: str, key: Path | None, executor: ExecutorProtocol
+) -> tuple[bytes, str | None]:
+    """Sign the manifest. Returns (cosign bundle, None), or (b"", why it failed)."""
+    with tempfile.TemporaryDirectory() as folder:
+        manifest_file = Path(folder) / MANIFEST
+        signature_file = Path(folder) / SIGNATURE
+        manifest_file.write_bytes(manifest)
+        # A key can be checked without the public Rekor log, so nothing is uploaded to it.
+        key_options = ["--key", str(key.resolve()), "--tlog-upload=false"] if key else []
+        result = executor.execute(
+            [tool, "sign-blob", "--yes", *key_options]
+            + ["--bundle", str(signature_file), str(manifest_file)]
         )
+        if result.exit_code != 0:
+            return b"", result.stderr.strip() or f"{tool} exited {result.exit_code}"
+        if not signature_file.is_file() or not signature_file.read_bytes():
+            return b"", f"{tool} exited 0 but wrote no signature"
+        return signature_file.read_bytes(), None
 
-        # --- Stage 6: Atomic zip ---
-        # Write to .tmp first, then Path.replace() — atomic on POSIX, raises on
-        # Windows collision rather than silently producing a partial archive.
-        tmp_path = output_path.with_suffix(".tmp")
-        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            for file in sorted(staging.rglob("*")):
-                if file.is_file():
-                    zf.write(file, arcname=file.relative_to(staging))
-        tmp_path.replace(output_path)
 
-    return BundleResult(
-        path=output_path,
-        signing_status=signing_status,
-        signing_error=signing_error,
-    )
+def _write_zip(files: dict[str, bytes], output_path: Path) -> None:
+    """Write to a new file with an unpredictable name, then move it into place."""
+    handle, tmp_name = tempfile.mkstemp(dir=output_path.parent, prefix=".sentinel-")
+    try:
+        with os.fdopen(handle, "wb") as stream, zipfile.ZipFile(
+            stream, "w", zipfile.ZIP_DEFLATED
+        ) as zf:
+            for name, data in sorted(files.items()):
+                zf.writestr(name, data)
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, output_path)
+    except BaseException:
+        os.unlink(tmp_name)
+        raise

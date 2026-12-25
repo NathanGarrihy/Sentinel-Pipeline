@@ -1,0 +1,45 @@
+{
+ "artifacts": [
+  {
+   "id": "93a0daacc39c1a57",
+   "name": "requests",
+   "version": "2.19.0",
+   "type": "python",
+   "foundBy": "python-package-cataloger",
+   "locations": [
+    {
+     "path": "/requirements.txt",
+     "accessPath": "/requirements.txt",
+     "annotations": {
+      "evidence": "primary"
+     }
+    }
+   ],
+   "licenses": [],
+   "language": "python",
+   "purl": "pkg:pypi/requests@2.19.0",
+   "metadataType": "python-pip-requirements-entry",
+   "metadata": {
+    "name": "requests",
+    "versionConstraint": "==2.19.0"
+   }
+  }
+ ],
+ "source": {
+  "id": "3967cfab482ca7986e3ada40152aaa8d2bb4b8f8bdf748ee0f4722be75022d32",
+  "name": "/src",
+  "version": "",
+  "type": "directory",
+  "metadata": {
+   "path": "/src"
+  }
+ },
+ "descriptor": {
+  "name": "syft",
+  "version": "1.42.3"
+ },
+ "schema": {
+  "version": "16.1.3",
+  "url": "https://raw.githubusercontent.com/anchore/syft/main/schema/json/schema-16.1.3.json"
+ }
+}

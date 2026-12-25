@@ -1,63 +1,71 @@
 """Semgrep output parser.
 
 Semgrep exit code contract:
-    0  — no findings
-    1  — findings present (not an error — this is a policy verdict)
-    2  — fatal error (config error, parse failure, OOM, etc.)
-    3  — invalid command-line arguments
+    0  — scan completed (with or without findings, unless --error is given)
+    1  — findings present, with --error
+    2+ — fatal error (config error, parse failure, OOM, etc.)
 
 Findings live at: data["results"] (list of finding objects).
+data["errors"] lists what could not be scanned. Code that semgrep could not parse is recorded
+as a note. Everything else means the scan is incomplete, whatever level semgrep gives it: a
+rule that timed out or ran out of memory on a file is only a "warn", with exit code 0.
 """
 
-import json
+from typing import Any
 
-from sentinel.core.parsers.base import ParsedOutput
+from sentinel.core.parsers.base import (
+    ParsedOutput,
+    ReportError,
+    clean,
+    expect_dict,
+    objects,
+    read_report,
+    severity,
+)
+from sentinel.models.finding import Finding
+
+_UNPARSED_CODE = {"PartialParsing", "Syntax error", "Lexical error", "Other syntax error"}
 
 
 class SemgrepParser:
     """Parses `semgrep scan --json` output into a structured summary."""
 
     def parse(self, stdout: str, exit_code: int) -> ParsedOutput:
-        """Parse semgrep JSON output.
+        return read_report("semgrep", stdout, exit_code, self._extract)
 
-        Exit code 2 or 3 is treated as a tool error regardless of stdout
-        content — semgrep encountered a fatal condition before completing
-        its scan, so no verdict can be drawn.
+    def _extract(self, data: Any) -> ParsedOutput:
+        report = expect_dict(data, "report")
+        results = objects(report, "results")
+        problems = objects(report, "errors", optional=True)
+        if any(p.get("level") != "warn" or _kind(p) not in _UNPARSED_CODE for p in problems):
+            raise ReportError(f"scan incomplete: {_describe(problems)}")
 
-        Args:
-            stdout:    Raw stdout from semgrep.
-            exit_code: Semgrep process exit code.
+        notes = [f"partly unchecked, could not parse: {_describe(problems)}"] if problems else []
+        paths = report.get("paths")
+        if isinstance(paths, dict) and isinstance(paths.get("scanned"), list):
+            notes.append(f"files scanned: {len(paths['scanned'])}")
 
-        Returns:
-            ParsedOutput with finding_count from data["results"],
-            or is_error=True if semgrep errored or output cannot be parsed.
-        """
-        # Exit codes 2/3 mean semgrep itself failed — not a policy verdict
-        if exit_code in (2, 3):
-            return ParsedOutput(
-                finding_count=0,
-                is_error=True,
-                parse_error=f"semgrep exited with error code {exit_code}",
-            )
+        return ParsedOutput(
+            findings=tuple(_finding(result) for result in results),
+            notes=tuple(notes),
+            tool_version=clean(report.get("version")) or None,
+        )
 
-        if not stdout.strip():
-            return ParsedOutput(
-                finding_count=0,
-                is_error=True,
-                parse_error="semgrep produced no output",
-            )
 
-        try:
-            data = json.loads(stdout)
-            findings: list[dict] = data["results"]
-            return ParsedOutput(
-                finding_count=len(findings),
-                is_error=False,
-                raw_findings=findings,
-            )
-        except (json.JSONDecodeError, KeyError, TypeError) as exc:
-            return ParsedOutput(
-                finding_count=0,
-                is_error=True,
-                parse_error=f"failed to parse semgrep output: {exc}",
-            )
+def _finding(result: dict[str, Any]) -> Finding:
+    extra = expect_dict(result.get("extra", {}), "extra")
+    return Finding(
+        id=clean(result.get("check_id")),
+        severity=severity(extra.get("severity")),
+        package=clean(result.get("path")),
+    )
+
+
+def _kind(problem: dict[str, Any]) -> str:
+    """The error's type: semgrep writes "Timeout" but ["PartialParsing", [locations]]."""
+    kind = problem.get("type")
+    return clean(kind[0] if isinstance(kind, list) else kind)
+
+
+def _describe(problems: list[dict[str, Any]]) -> str:
+    return ", ".join(f"{_kind(p)} {clean(p.get('path'))}".strip() for p in problems)

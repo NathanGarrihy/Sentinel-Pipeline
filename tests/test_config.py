@@ -8,8 +8,8 @@ from sentinel.core.config import (
     ScannerType,
     SentinelConfig,
     SigningConfig,
-    load_config,
 )
+from sentinel.core.policy import load_policy
 
 
 def _minimal_yaml(tmp_path, content: str):
@@ -60,22 +60,22 @@ class TestSentinelConfig:
 class TestLoadConfig:
     def test_file_not_found(self, tmp_path) -> None:
         with pytest.raises(ConfigNotFoundError):
-            load_config(tmp_path / "nonexistent.yaml")
+            load_policy(tmp_path / "nonexistent.yaml")
 
     def test_empty_file(self, tmp_path) -> None:
         path = _minimal_yaml(tmp_path, "")
         with pytest.raises(ConfigParseError, match="top-level 'sentinel' key"):
-            load_config(path)
+            load_policy(path)
 
     def test_missing_sentinel_key(self, tmp_path) -> None:
         path = _minimal_yaml(tmp_path, "other:\n  foo: bar\n")
         with pytest.raises(ConfigParseError, match="top-level 'sentinel' key"):
-            load_config(path)
+            load_policy(path)
 
     def test_invalid_yaml_syntax(self, tmp_path) -> None:
         path = _minimal_yaml(tmp_path, "sentinel:\n  scanners:\n  - name: bad\n    command: [")
         with pytest.raises(ConfigParseError):
-            load_config(path)
+            load_policy(path)
 
     def test_valid_file_loads(self, tmp_path) -> None:
         content = """\
@@ -90,7 +90,7 @@ sentinel:
     tool: cosign
 """
         path = _minimal_yaml(tmp_path, content)
-        cfg = load_config(path)
+        cfg = load_policy(path).config
         assert cfg.version == "1.0"
         assert cfg.policy_version == "0.1.0"
         assert len(cfg.scanners) == 1
@@ -111,5 +111,5 @@ sentinel:
     tool: cosign
 """
         path = _minimal_yaml(tmp_path, content)
-        cfg = load_config(path)
+        cfg = load_policy(path).config
         assert cfg.scanners[0].required is False

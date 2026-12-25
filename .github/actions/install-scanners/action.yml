@@ -1,0 +1,48 @@
+name: Install scanners
+description: Installs the pinned security tools that sentinel.yaml runs, and cosign.
+
+# Versions are pinned, and every download is compared with a checksum taken from the
+# project's own release page. Update them deliberately via a separate PR so version bumps
+# are visible in the audit trail.
+
+runs:
+  using: composite
+  steps:
+    # semgrep pins click~=8.1.8 which conflicts with typer's click>=8.2 requirement.
+    # Each Python tool gets its own venv so it cannot change Sentinel's packages.
+    - name: Install semgrep and checkov
+      shell: bash
+      run: |
+        python -m venv "$RUNNER_TEMP/semgrep-env"
+        "$RUNNER_TEMP/semgrep-env/bin/pip" install semgrep==1.157.0
+        python -m venv "$RUNNER_TEMP/checkov-env"
+        "$RUNNER_TEMP/checkov-env/bin/pip" install checkov==3.2.513
+        echo "$RUNNER_TEMP/semgrep-env/bin" >> "$GITHUB_PATH"
+        echo "$RUNNER_TEMP/checkov-env/bin" >> "$GITHUB_PATH"
+
+    - name: Install trivy
+      shell: bash
+      env:
+        VERSION: "0.69.3"
+        SHA256: 1816b632dfe529869c740c0913e36bd1629cb7688bd5634f4a858c1d57c88b75
+      run: |
+        curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${VERSION}/trivy_${VERSION}_Linux-64bit.tar.gz" \
+          -o "$RUNNER_TEMP/trivy.tar.gz"
+        echo "${SHA256}  $RUNNER_TEMP/trivy.tar.gz" | sha256sum --check
+        sudo tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C /usr/local/bin trivy
+
+    - name: Install syft
+      shell: bash
+      env:
+        VERSION: "1.42.3"
+        SHA256: 0d6be741479eddd2c8644a288990c04f3df0d609bbc1599a005532a9dff63509
+      run: |
+        curl -fsSL "https://github.com/anchore/syft/releases/download/v${VERSION}/syft_${VERSION}_linux_amd64.tar.gz" \
+          -o "$RUNNER_TEMP/syft.tar.gz"
+        echo "${SHA256}  $RUNNER_TEMP/syft.tar.gz" | sha256sum --check
+        sudo tar -xzf "$RUNNER_TEMP/syft.tar.gz" -C /usr/local/bin syft
+
+    - name: Install cosign
+      uses: sigstore/cosign-installer@dc72c7d5c4d10cd6bcb8cf6e3fd625a9e5e537da  # v3.7.0
+      with:
+        cosign-release: "v2.4.1"

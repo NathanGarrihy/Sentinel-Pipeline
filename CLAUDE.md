@@ -2,82 +2,69 @@
 
 ## 1. Project Vision
 Sentinel is a **Policy-Enforced Delivery Control Plane**. 
-It orchestrates security tools to generate a cryptographically signed **Policy Decision Record (PDR)** that proves a software artifact is compliant.
+It runs security scanners, judges their findings against a policy, and writes the decisions down as **Policy Decision Records (PDR)** in a signed evidence bundle that can be checked again later.
 
 **Target Audience:** High-Assurance Swiss Industries (FinTech, Pharma, Defense).
 
 ## 2. Tech Stack (Strict Version)
 - **Language:** Python 3.12+ (Typed, Strict Mode)
 - **CLI Framework:** Typer (with `rich` for UI)
-- **Configuration:** Pydantic Settings + `sentinel.yaml`
+- **Configuration:** Pydantic models + `sentinel.yaml`
 - **Testing:** Pytest + Pytest-Mock
 - **Linter:** Ruff (enforce PEP8)
+- **Types:** mypy, strict, on `src/`
+
+Before finishing a change: `ruff check . && mypy && pytest`
 
 ## 3. Architecture Rules (Non-Negotiable)
 
 ### Rule A: The "Secure Execution" Contract
 * **No Raw Subprocesses:** All external tool execution MUST occur via the `sentinel.core.executor` module.
 * **Interface:** The executor must implement a Protocol (Interface) to allow mocking.
-* **Result Object:** Every execution returns a strict `ExecutionResult` containing the `stdout`, `exit_code`, and a **SHA256 hash** of the output.
+* **Result Object:** Every execution returns a strict `ExecutionResult` containing the `stdout`, `stderr`, `exit_code`, and a **SHA256 hash** of the output, byte for byte. A missing tool or a timeout is a result too (exit code 127 / 124), never an exception.
+* **Clean working folder:** Scanners run in a temporary folder that holds only the policy files, never in the scanned folder. Scanners read settings from their working folder.
 
 ### Rule B: The "Policy Decision Record" (PDR)
 Sentinel does not just "scan." It generates PDRs.
-* **PDR Definition:** An immutable JSON object containing:
-    * `input_hash`: Hash of the artifact scanned.
-    * `policy_version`: Version of the OPA/Checkov rules used.
-    * `decision`: "PASS" | "FAIL" | "WARNING_ACCEPTED".
-    * `evidence_path`: Link to the raw scanner output in the bundle.
-    * `timestamp`: UTC execution time.
+* The fields are defined, with their meaning, in `models/pdr.py`. None has a default.
+* `decision`: "PASS" | "FAIL" | "WARNING_ACCEPTED", from the parsed findings and the policy. The exit code only tells "ran" from "broke", and broke is FAIL.
+* Accepted findings give WARNING_ACCEPTED, never PASS, and the record names who accepted each one and why.
+* `judge()` in `core/pdr_factory.py` is a pure function: `sentinel verify` runs it again on the bundle. Anything a decision depends on must therefore be in the bundle.
+* **Fail closed:** output that is not clearly a complete, clean report is a FAIL. Unknown severity counts as over the threshold.
 
 ### Rule C: Evidence Bundle Structure
 The `evidence.zip` must follow this structure:
 
 /
-├── manifest.json       # Root of Trust (Hashes of all PDRs)
-├── pdr/                # Policy Decision Records (The "Legal" verdict)
-│   ├── pdr-sast.json
-│   └── pdr-sca.json
-├── raw/                # Raw tool outputs (The "Evidence")
+├── manifest.json                  # Root of Trust (hash of every file except the next two) and verdict
+├── signature.cosign-bundle.json   # Cosign bundle over manifest.json (if signed)
+├── signing_status.json            # Information only; `verify` does not trust it
+├── pdr/                           # Policy Decision Records
+│   └── pdr-semgrep.json
+├── raw/                           # Raw tool outputs (The "Evidence")
 │   ├── semgrep-output.json
-│   └── trivy-output.json
-└── signature.pub       # Public key
+│   └── semgrep-stderr.txt
+└── policy/                        # The policy files that judged
+    ├── sentinel.yaml
+    └── .semgrep.yml
 
 ### Rule D: Configuration
-Scanners are defined in sentinel.yaml.
+Scanners and the policy (thresholds, accepted risks, VEX) are defined in sentinel.yaml. Unknown keys are errors.
 
-Pre-Flight Check: The CLI must verify trivy, cosign, syft, semgrep, and checkov are in $PATH on startup.# CLAUDE.md - Sentinel Project Context
+Pre-Flight Check: `scan` and `verify-env` check that the scanners in sentinel.yaml and the signing tool are in $PATH. `verify` needs only cosign, and only for signed bundles.
 
----
+### Rule E: Policy authority
+Code that is being judged must not influence how it is judged. In CI, Sentinel, `sentinel.yaml` and the rule files come from the base branch (`--policy-from`), and a job that runs pull request code never holds a signing token. A new scanner needs a check for settings files and ignore comments it would obey in the scanned code.
 
-## CONTEXT: Sentinel Phase 2 Architecture
+## 4. Module map
+| Module | Job |
+| :--- | :--- |
+| `core/policy.py` | Reads the policy files once, hashes them |
+| `core/orchestrator.py`, `core/executor.py` | Run the scanners |
+| `core/parsers/` | Scanner report → findings, or an error |
+| `core/pdr_factory.py` | `judge()`: findings + policy → decision; builds the PDR |
+| `core/vex.py` | Does an OpenVEX statement excuse this finding? |
+| `core/bundler.py` | Manifest, signature, zip |
+| `core/verifier.py` | Checks a bundle and judges it again |
 
-# SENTINEL PIPELINE
-**Policy-Enforced, Evidence-Producing Software Delivery**
-
-Sentinel is an opinionated delivery control plane designed for environments where proof, governance, and non-repudiation are mandatory requirements.
-
-## The Problem
-Modern CI/CD pipelines prioritize velocity over verification. They fail regulated audits because they:
-* Run scans without recording the decision rationale.
-* Block builds without preserving evidence for auditors.
-* Conflate **Execution Authority** (the CI) with **Policy Authority** (the Rules).
-
-## The Solution: PDRs & Gatekeepers
-Sentinel enforces policy-driven delivery by strictly separating:
-1. **Execution:** CI runners (ephemeral and untrusted).
-2. **Policy:** Versioned, immutable rulesets.
-3. **Decision:** Signed **Policy Decision Records (PDR)**.
-4. **Evidence:** Tamper-evident artifacts.
-
-## The Trust Model
-| Domain | Trust Level | Responsibility |
-| :--- | :--- | :--- |
-| **CI Runner** | Ephemeral | Executes tasks; cannot authorize deployment. |
-| **Sentinel Engine** | High Trust | Generates and signs PDRs based on policy. |
-| **Artifact Store** | Immutable | Retains evidence bundles. |
-
-## Technical Stack
-* **Orchestration:** GitHub Actions
-* **Application:** Python (FastAPI) / Docker
-* **Infrastructure:** Terraform / LocalStack
-* **Security Tools:** Semgrep, Trivy, Syft, Checkov, Cosign
+`tests/redteam/` attacks the real CLI with fake scanners. Fix the code, not those tests.

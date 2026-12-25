@@ -1,0 +1,281 @@
+"""Checks an evidence bundle: is it intact, does it add up, and who signed it?
+
+Three questions, in this order, each only asked if the one before was answered yes:
+
+    1. read_bundle      Is the zip exactly the files it claims to hold?
+    2. check_contents   Do all hashes match, and do the decisions follow from the evidence
+                        and policy inside the bundle when they are worked out again?
+    3. check_signature  Did the expected identity sign the manifest?
+
+Without 3 the first two prove little: anyone can build a consistent bundle from scratch.
+"""
+
+import json
+import os
+import stat
+import struct
+import tempfile
+import zipfile
+import zlib
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, BinaryIO, Literal
+
+from pydantic import ValidationError
+
+from sentinel import __version__
+from sentinel.core.bundler import (
+    MANIFEST,
+    SIGNATURE,
+    SIGNING_STATUS,
+    pdr_path,
+    stderr_path,
+)
+from sentinel.core.config import ConfigParseError, ScannerConfig
+from sentinel.core.executor import ExecutorProtocol, make_result
+from sentinel.core.hashing import hash_target, sha256_hex
+from sentinel.core.orchestrator import inject_target
+from sentinel.core.pdr_factory import build_pdr, evidence_path, overall_verdict
+from sentinel.core.policy import SAFE_NAME, Policy
+from sentinel.models.pdr import PDR_SCHEMA_VERSION, Decision, PolicyDecisionRecord
+from sentinel.models.scan_result import ScanResult
+
+MAX_TOTAL_BYTES = 512 * 1024 * 1024
+
+
+class BundleError(Exception):
+    """The bundle is not intact, or its contents contradict each other."""
+
+
+@dataclass(frozen=True, slots=True)
+class Contents:
+    """What an intact bundle says."""
+
+    verdict: Decision
+    policy_sha256: str
+    pdrs: tuple[PolicyDecisionRecord, ...]
+
+
+def read_bundle(path: Path) -> dict[str, bytes]:
+    """Read every file of the zip into memory, refusing anything ambiguous.
+
+    A zip can be built so that two programs see different contents. So: no duplicate names,
+    no paths that leave the folder, no links, and no bytes that belong to no listed file.
+
+    Raises:
+        BundleError: If the zip is damaged or uses any of those tricks.
+    """
+    try:
+        with zipfile.ZipFile(path) as zf:
+            entries = zf.infolist()
+            names = [entry.filename for entry in entries]
+            if len({name.casefold() for name in names}) != len(names):
+                raise BundleError("the zip lists a file name twice")
+            for entry in entries:
+                _check_entry(entry)
+            if sum(entry.file_size for entry in entries) > MAX_TOTAL_BYTES:
+                raise BundleError("the zip is unreasonably large")
+            _check_layout(path, zf)
+            return {entry.filename: zf.read(entry) for entry in entries}
+    except (OSError, zipfile.BadZipFile, zlib.error, EOFError, struct.error) as exc:
+        raise BundleError(f"cannot read the zip: {exc}") from exc
+    except (RuntimeError, NotImplementedError, ValueError) as exc:  # encrypted, odd formats
+        raise BundleError(f"unsupported zip: {exc}") from exc
+
+
+def _check_entry(entry: zipfile.ZipInfo) -> None:
+    # orig_filename is the name before Python cuts it at a NUL byte
+    name = entry.orig_filename
+    if not SAFE_NAME.fullmatch(name) or {".", ".."} & set(name.split("/")):
+        raise BundleError(f"unsafe file name in the zip: {name!r}")
+    if stat.S_ISLNK(entry.external_attr >> 16):
+        raise BundleError(f"{name} is a symbolic link")
+
+
+def _check_layout(path: Path, zf: zipfile.ZipFile) -> None:
+    """Check the raw bytes: file after file, then the index, then the end record.
+
+    Python reads only the index at the end. Other programs read the header in front of each
+    file, so both must say the same, and there must be no bytes that neither mentions. This
+    accepts what `sentinel scan` writes; a bundle repacked by another tool may be refused.
+    """
+    with path.open("rb") as stream:
+        position = 0
+        for entry in sorted(zf.infolist(), key=lambda e: e.header_offset):
+            name = entry.orig_filename.encode()
+            header = struct.pack(
+                "<HLLLHH", entry.compress_type, entry.CRC, entry.compress_size, entry.file_size,
+                len(name), 0,
+            )
+            stream.seek(position)
+            found = stream.read(30 + len(name))
+            # The header is: signature, version, flags, method, time and date, then sizes, name
+            if entry.header_offset != position or found[8:10] + found[14:] != header + name:
+                raise BundleError(f"the zip gives two accounts of {entry.filename}")
+            position += len(found) + entry.compress_size
+
+        index_size, index_start, comment_size = struct.unpack("<12xLLH", _last(stream, 22))
+        if position != index_start or index_start + index_size + 22 != stream.tell():
+            raise BundleError("the zip has bytes that belong to no listed file")
+        if comment_size:
+            raise BundleError("the zip has a comment")
+
+
+def _last(stream: BinaryIO, size: int) -> bytes:
+    stream.seek(-size, os.SEEK_END)
+    return stream.read()
+
+
+def check_contents(files: Mapping[str, bytes]) -> Contents:
+    """Recompute every hash and every decision.
+
+    Raises:
+        BundleError: At the first thing that does not hold.
+    """
+    manifest = _manifest(files)
+    _check_hashes(files, manifest["files"])
+
+    prefix = "policy/"
+    try:
+        policy = Policy.from_files(
+            {n.removeprefix(prefix): data for n, data in files.items() if n.startswith(prefix)}
+        )
+    except ConfigParseError as exc:
+        raise BundleError(f"the policy in the bundle is not usable: {exc}") from exc
+
+    expected = {f"{prefix}{name}" for name in policy.files}
+    pdrs = []
+    for scanner in policy.config.scanners:
+        paths = (pdr_path(scanner.name), evidence_path(scanner.name), stderr_path(scanner.name))
+        for path in paths:
+            if path not in files:
+                raise BundleError(f"{path} is missing, though the policy runs {scanner.name}")
+        expected.update(paths)
+        try:
+            pdrs.append(_check_pdr(files, policy, scanner))
+        except BundleError as exc:
+            written_by = manifest.get("sentinel_version")
+            hint = "" if written_by == __version__ else f" (written by Sentinel {written_by!r})"
+            raise BundleError(f"{exc}{hint}") from exc
+    if unexpected := set(manifest["files"]) - expected:
+        raise BundleError(f"no scanner in the policy accounts for {sorted(unexpected)}")
+    if len({(pdr.target, pdr.input_hash_kind, pdr.input_hash) for pdr in pdrs}) != 1:
+        raise BundleError("the records are not all about the same target")
+
+    contents = Contents(overall_verdict(policy, pdrs), policy.sha256, tuple(pdrs))
+    for key, actual in (
+        ("verdict", contents.verdict),
+        ("policy_sha256", policy.sha256),
+        ("policy_version", policy.config.policy_version),
+    ):
+        if manifest.get(key) != actual:
+            raise BundleError(
+                f"the manifest says {key} is {manifest.get(key)!r}, but it works out as {actual!s}"
+            )
+    return contents
+
+
+def _manifest(files: Mapping[str, bytes]) -> dict[str, Any]:
+    if MANIFEST not in files:
+        raise BundleError(f"{MANIFEST} is missing")
+    try:
+        manifest = json.loads(files[MANIFEST])
+    except (ValueError, RecursionError) as exc:
+        raise BundleError(f"{MANIFEST} is not valid JSON") from exc
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), dict):
+        raise BundleError(f"{MANIFEST} does not list the files")
+    if manifest.get("schema_version") != PDR_SCHEMA_VERSION:
+        raise BundleError(f"unsupported schema version: {manifest.get('schema_version')!r}")
+    return manifest
+
+
+def _check_hashes(files: Mapping[str, bytes], listed: Mapping[str, object]) -> None:
+    present = set(files) - {MANIFEST, SIGNATURE, SIGNING_STATUS}
+    if extra := present - set(listed):
+        raise BundleError(f"not in the manifest: {sorted(extra)}")
+    if missing := set(listed) - present:
+        raise BundleError(f"listed in the manifest but missing: {sorted(missing)}")
+    for name in sorted(present):
+        if sha256_hex(files[name]) != listed[name]:
+            raise BundleError(f"{name} was changed: its hash is not the one in the manifest")
+
+
+def _check_pdr(
+    files: Mapping[str, bytes], policy: Policy, scanner: ScannerConfig
+) -> PolicyDecisionRecord:
+    """Rebuild the record from the raw evidence and the policy; it must come out identical.
+
+    Four things cannot be rebuilt and are taken from the record: the exit code, the target,
+    its hash, and the time.
+    """
+    name = pdr_path(scanner.name)
+    try:
+        stated = PolicyDecisionRecord.model_validate_json(files[name])
+    except ValidationError as exc:
+        raise BundleError(f"{name} is not a valid record: {exc.errors()[0]['msg']}") from exc
+
+    scan_result = ScanResult(
+        scanner_name=scanner.name,
+        scanner_type=scanner.type,
+        command=tuple(inject_target(scanner.command, stated.target)),
+        target=stated.target,
+        result=make_result(
+            files[evidence_path(scanner.name)], files[stderr_path(scanner.name)], stated.exit_code
+        ),
+    )
+    target_hash = (stated.input_hash_kind, stated.input_hash)
+    rebuilt = build_pdr(scan_result, policy, target_hash, now=stated.timestamp)
+    for field in PolicyDecisionRecord.model_fields:
+        if getattr(stated, field) != getattr(rebuilt, field):
+            raise BundleError(
+                f"{name} does not follow from the evidence: '{field}' should be "
+                f"{getattr(rebuilt, field)!r}"
+            )
+    return stated
+
+
+def check_target(contents: Contents, target: str) -> None:
+    """Check that a local file or folder is the one that was scanned.
+
+    Raises:
+        BundleError: If its hash differs.
+    """
+    kind, digest = hash_target(target)
+    if any((pdr.input_hash_kind, pdr.input_hash) != (kind, digest) for pdr in contents.pdrs):
+        raise BundleError(f"{target} is not what was scanned: its hash is {digest} ({kind})")
+
+
+Signature = Literal["verified", "unsigned", "not checked"]
+
+
+def check_signature(
+    files: Mapping[str, bytes], executor: ExecutorProtocol, signer_options: list[str]
+) -> Signature:
+    """Check the signature over the manifest with `cosign verify-blob`.
+
+    Args:
+        files:          Content of the bundle, from read_bundle().
+        executor:       Runs cosign.
+        signer_options: The cosign options that say who must have signed. Empty means nobody
+                        said, and then the signature proves nothing and is not checked.
+
+    Raises:
+        BundleError: If the signature is wrong, or was removed.
+    """
+    if SIGNATURE not in files:
+        if b'"signed"' in files.get(SIGNING_STATUS, b""):
+            raise BundleError("the bundle says it was signed, but the signature is gone")
+        return "unsigned"
+    if not signer_options:
+        return "not checked"
+    with tempfile.TemporaryDirectory() as folder:
+        for name in (MANIFEST, SIGNATURE):
+            (Path(folder) / name).write_bytes(files[name])
+        result = executor.execute(
+            ["cosign", "verify-blob", *signer_options]
+            + ["--bundle", str(Path(folder) / SIGNATURE), str(Path(folder) / MANIFEST)]
+        )
+    if result.exit_code != 0:
+        raise BundleError(f"the signature does not hold: {result.stderr.strip()[-400:]}")
+    return "verified"

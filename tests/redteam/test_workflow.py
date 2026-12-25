@@ -1,0 +1,141 @@
+"""The workflow is part of the gate: what can a pull request, or a bad download, change?"""
+
+import re
+from pathlib import Path
+
+from ruamel.yaml import YAML
+
+from tests.redteam.conftest import REPO
+
+WORKFLOWS = sorted((REPO / ".github" / "workflows").glob("*.y*ml"))
+ACTIONS = sorted((REPO / ".github" / "actions").glob("*/action.y*ml"))
+
+
+SCANS = re.compile(r"\bsentinel\b.*\bscan\b")
+
+
+def load(path: Path) -> dict:
+    return YAML(typ="safe").load(path)
+
+
+def on_pull_request(workflow: dict) -> bool:
+    return any(str(event).startswith("pull_request") for event in workflow.get("on") or {})
+
+
+def jobs() -> list[tuple[str, dict, dict]]:
+    return [
+        (name, job, workflow)
+        for path in WORKFLOWS
+        for workflow in [load(path)]
+        for name, job in workflow["jobs"].items()
+    ]
+
+
+def all_steps() -> list[tuple[str, dict]]:
+    """Steps of every job, and of the repository's own actions, which jobs run too."""
+    in_jobs = [(name, step) for name, job, _ in jobs() for step in job["steps"]]
+    return in_jobs + [(p.parent.name, step) for p in ACTIONS for step in load(p)["runs"]["steps"]]
+
+
+def scan_jobs() -> list[tuple[str, dict, dict]]:
+    found = [j for j in jobs() if any(SCANS.search(runs(s)) for s in j[1]["steps"])]
+    assert found, "no job runs `sentinel scan`"
+    return found
+
+
+def runs(step: dict) -> str:
+    return re.sub(r"\\\n\s*", " ", str(step.get("run", "")))
+
+
+def test_pull_request_code_never_runs_beside_a_signing_token() -> None:
+    """With id-token: write, code from a branch can sign its own bundle as this workflow."""
+    for name, job, workflow in jobs():
+        permissions = job.get("permissions", workflow.get("permissions") or {})
+        can_sign = permissions == "write-all" or (
+            isinstance(permissions, dict) and permissions.get("id-token") == "write"
+        )
+        condition = str(job.get("if", ""))
+        kept_from_prs = "github.event_name" in condition and (
+            "== 'push'" in condition or "!= 'pull_request'" in condition
+        )
+        assert not (can_sign and on_pull_request(workflow)) or kept_from_prs, name
+
+
+def test_the_gate_is_not_installed_from_the_pull_request() -> None:
+    for name, job, workflow in scan_jobs():
+        if not on_pull_request(workflow):
+            continue
+        checkouts = [s for s in job["steps"] if "actions/checkout" in s.get("uses", "")]
+        assert any("base" in str(s.get("with", {}).get("ref", "")) for s in checkouts), (
+            f"{name} never checks out the base branch"
+        )
+
+
+def test_author_cannot_pick_the_base_branch_that_supplies_the_policy() -> None:
+    """Aim a PR at your own branch with a lax policy, get a green check, then retarget it to main.
+
+    GitHub keeps the check on the commit, and retargeting only sends an `edited` event.
+    """
+    for path in WORKFLOWS:
+        workflow = load(path)
+        steps = [step for job in workflow["jobs"].values() for step in job["steps"]]
+        if not any(SCANS.search(runs(step)) for step in steps):
+            continue
+        trigger = (workflow.get("on") or {}).get("pull_request", False)
+        if trigger is False:
+            continue
+        trigger = trigger or {}
+        assert "branches" in trigger or "edited" in trigger.get("types", []), path.name
+
+
+def test_uploaded_bundle_cannot_be_a_file_the_branch_committed() -> None:
+    """If the scan dies early, `evidence.zip` in the checkout would be uploaded as evidence."""
+    for name, job, _ in scan_jobs():
+        uploads = [s for s in job["steps"] if "upload-artifact" in s.get("uses", "")]
+        for step in uploads:
+            path = str(step["with"]["path"])
+            outside = "runner.temp" in path or "RUNNER_TEMP" in path or path.startswith("/")
+            removed = any(re.search(r"rm -r?f\b.*evidence", runs(s)) for s in job["steps"])
+            assert outside or removed, f"{name} uploads {path} from the checkout"
+
+
+def test_downloaded_tools_are_checked_before_use() -> None:
+    for name, step in all_steps():
+        script = runs(step)
+        if re.search(r"\b(curl|wget)\b", script):
+            assert re.search(r"sha256sum\b.*(-c|--check)", script), (
+                f"{name}: '{step.get('name')}' installs a download without a checksum"
+            )
+
+
+def test_actions_are_pinned_to_a_commit() -> None:
+    for name, step in all_steps():
+        uses = step.get("uses", "")
+        assert not uses or uses.startswith("./") or re.search(r"@[0-9a-f]{40}$", uses), (
+            f"{name}: {uses}"
+        )
+
+
+def test_gate_step_fails_on_anything_but_success() -> None:
+    """`== 'failure'` lets a skipped or cancelled scan through."""
+    for _, job, _ in scan_jobs():
+        for step in job["steps"]:
+            condition = str(step.get("if", ""))
+            if ".outcome" in condition:
+                assert "!= 'success'" in condition
+
+
+UNTRUSTED = re.compile(
+    r"\$\{\{[^}]*(github\.head_ref|head\.ref|head\.label|\.title|\.body|\.message|\.name|\.email)"
+)
+
+
+def test_no_branch_controlled_text_is_pasted_into_a_script() -> None:
+    """Passes on the base version; kept so that it stays true."""
+    for name, step in all_steps():
+        assert not UNTRUSTED.search(runs(step)), name
+
+
+def test_no_privileged_pull_request_trigger() -> None:
+    """Passes on the base version; pull_request_target would hand secrets to branch code."""
+    assert not any("pull_request_target" in (load(p).get("on") or {}) for p in WORKFLOWS)

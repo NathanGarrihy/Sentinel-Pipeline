@@ -1,0 +1,159 @@
+{
+ "check_type": "dockerfile",
+ "results": {
+  "passed_checks": [
+   {
+    "check_id": "CKV_DOCKER_7",
+    "bc_check_id": null,
+    "check_name": "Ensure the base image uses a non latest version tag",
+    "check_result": {
+     "result": "PASSED",
+     "results_configuration": [
+      {
+       "instruction": "FROM",
+       "startline": 0,
+       "endline": 0,
+       "content": "FROM python:3.12\n",
+       "value": "python:3.12"
+      }
+     ]
+    },
+    "code_block": [
+     [
+      1,
+      "FROM python:3.12\n"
+     ]
+    ],
+    "file_path": "/Dockerfile",
+    "file_abs_path": "/src/Dockerfile",
+    "repo_file_path": "/Dockerfile",
+    "file_line_range": [
+     1,
+     1
+    ],
+    "resource": "/Dockerfile.FROM",
+    "evaluations": null,
+    "check_class": "checkov.dockerfile.checks.ReferenceLatestTag",
+    "fixed_definition": null,
+    "entity_tags": null,
+    "caller_file_path": null,
+    "caller_file_line_range": null,
+    "resource_address": null,
+    "severity": null,
+    "bc_category": null,
+    "benchmarks": null,
+    "description": null,
+    "short_description": null,
+    "vulnerability_details": null,
+    "connected_node": null,
+    "guideline": null,
+    "details": [],
+    "check_len": null,
+    "definition_context_file_path": null
+   }
+  ],
+  "failed_checks": [
+   {
+    "check_id": "CKV_DOCKER_2",
+    "bc_check_id": null,
+    "check_name": "Ensure that HEALTHCHECK instructions have been added to container images",
+    "check_result": {
+     "result": "FAILED",
+     "results_configuration": null
+    },
+    "code_block": [
+     [
+      1,
+      "FROM python:3.12\n"
+     ],
+     [
+      2,
+      "RUN pip install requests"
+     ]
+    ],
+    "file_path": "/Dockerfile",
+    "file_abs_path": "/src/Dockerfile",
+    "repo_file_path": "/Dockerfile",
+    "file_line_range": [
+     1,
+     2
+    ],
+    "resource": "/Dockerfile.",
+    "evaluations": null,
+    "check_class": "checkov.dockerfile.checks.HealthcheckExists",
+    "fixed_definition": null,
+    "entity_tags": null,
+    "caller_file_path": null,
+    "caller_file_line_range": null,
+    "resource_address": null,
+    "severity": null,
+    "bc_category": null,
+    "benchmarks": null,
+    "description": null,
+    "short_description": null,
+    "vulnerability_details": null,
+    "connected_node": null,
+    "guideline": null,
+    "details": [],
+    "check_len": null,
+    "definition_context_file_path": null
+   },
+   {
+    "check_id": "CKV_DOCKER_3",
+    "bc_check_id": null,
+    "check_name": "Ensure that a user for the container has been created",
+    "check_result": {
+     "result": "FAILED",
+     "results_configuration": null
+    },
+    "code_block": [
+     [
+      1,
+      "FROM python:3.12\n"
+     ],
+     [
+      2,
+      "RUN pip install requests"
+     ]
+    ],
+    "file_path": "/Dockerfile",
+    "file_abs_path": "/src/Dockerfile",
+    "repo_file_path": "/Dockerfile",
+    "file_line_range": [
+     1,
+     2
+    ],
+    "resource": "/Dockerfile.",
+    "evaluations": null,
+    "check_class": "checkov.dockerfile.checks.UserExists",
+    "fixed_definition": null,
+    "entity_tags": null,
+    "caller_file_path": null,
+    "caller_file_line_range": null,
+    "resource_address": null,
+    "severity": null,
+    "bc_category": null,
+    "benchmarks": null,
+    "description": null,
+    "short_description": null,
+    "vulnerability_details": null,
+    "connected_node": null,
+    "guideline": null,
+    "details": [],
+    "check_len": null,
+    "definition_context_file_path": null
+   }
+  ],
+  "skipped_checks": [],
+  "parsing_errors": []
+ },
+ "summary": {
+  "passed": 21,
+  "failed": 2,
+  "skipped": 0,
+  "parsing_errors": 0,
+  "resource_count": 1,
+  "checkov_version": "3.2.513"
+ },
+ "url": "Add an api key '--bc-api-key <api-key>' to see more detailed insights via https://bridgecrew.cloud"
+}
