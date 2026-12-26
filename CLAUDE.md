@@ -31,6 +31,7 @@ Sentinel does not just "scan." It generates PDRs.
 * Accepted findings give WARNING_ACCEPTED, never PASS, and the record names who accepted each one and why.
 * `judge()` in `core/pdr_factory.py` is a pure function: `sentinel verify` runs it again on the bundle. Anything a decision depends on must therefore be in the bundle.
 * **Fail closed:** output that is not clearly a complete, clean report is a FAIL. Unknown severity counts as over the threshold.
+* **Nothing checked is not a pass:** dependencies that no scanner read are a finding (`unscanned-dependencies`); other gaps are notes.
 
 ### Rule C: Evidence Bundle Structure
 The `evidence.zip` must follow this structure:
@@ -42,6 +43,7 @@ The `evidence.zip` must follow this structure:
 ├── pdr/                           # Policy Decision Records
 │   └── pdr-semgrep.json
 ├── raw/                           # Raw tool outputs (The "Evidence")
+│   ├── inventory.json             # What there was to check, listed by Sentinel, not by a scanner
 │   ├── semgrep-output.json
 │   └── semgrep-stderr.txt
 └── policy/                        # The policy files that judged
@@ -62,6 +64,7 @@ Code that is being judged must not influence how it is judged. In CI, Sentinel, 
 | `core/policy.py` | Reads the policy files once, hashes them |
 | `core/orchestrator.py`, `core/executor.py` | Run the scanners |
 | `core/parsers/` | Scanner report → findings, or an error |
+| `core/inventory.py` | Lists what there is to check; which of it did no scanner read? |
 | `core/pdr_factory.py` | `judge()`: findings + policy → decision; builds the PDR |
 | `core/vex.py` | Does an OpenVEX statement excuse this finding? |
 | `core/bundler.py` | Manifest, signature, zip |

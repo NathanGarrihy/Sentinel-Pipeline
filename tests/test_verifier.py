@@ -4,6 +4,7 @@ Runs in-process without any scanner or cosign. Attacks on the real CLI are in
 tests/redteam/test_verify.py.
 """
 
+import hashlib
 import json
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -14,12 +15,13 @@ from sentinel.core.bundler import build_bundle
 from sentinel.core.executor import make_result
 from sentinel.core.pdr_factory import build_all_pdrs
 from sentinel.core.verifier import BundleError, check_contents, check_signature, read_bundle
-from tests.helpers import TARGET_HASH, make_policy, make_scan_result
+from tests.helpers import NOTHING_DECLARED, TARGET_HASH, make_policy, make_scan_result
 
 RECORD = "pdr/pdr-semgrep.json"
 LISTED = [
     RECORD,
     "policy/sentinel.yaml",
+    "raw/inventory.json",
     "raw/semgrep-output.json",
     "raw/semgrep-stderr.txt",
 ]
@@ -29,9 +31,9 @@ LISTED = [
 def files(tmp_path: Path) -> dict[str, bytes]:
     """The contents of an intact, unsigned bundle."""
     policy, results = make_policy(), [make_scan_result()]
-    pdrs = build_all_pdrs(results, policy, TARGET_HASH)
+    pdrs = build_all_pdrs(results, policy, TARGET_HASH, NOTHING_DECLARED)
     path = tmp_path / "evidence.zip"
-    build_bundle(results, pdrs, policy, MagicMock(), path, skip_signing=True)
+    build_bundle(results, pdrs, policy, NOTHING_DECLARED, MagicMock(), path, skip_signing=True)
     return read_bundle(path)
 
 
@@ -71,3 +73,38 @@ def test_a_long_signature_error_is_not_cut_inside_a_line(said: str, shown: str) 
     with pytest.raises(BundleError) as error:
         check_signature(files, executor, ["--key", "k"])
     assert str(error.value) == f"the signature does not hold: {shown}"
+
+
+def _reseal(files: dict[str, bytes], name: str) -> None:
+    """Make the manifest agree with a changed file, as a forger without the key could."""
+    manifest = json.loads(files["manifest.json"])
+    manifest["files"][name] = hashlib.sha256(files[name]).hexdigest()
+    files["manifest.json"] = json.dumps(manifest).encode()
+
+
+@pytest.mark.parametrize("change", [{"kind": "other"}, {"source_files": "many"}, {"extra": 1}])
+def test_an_inventory_that_does_not_fit_is_rejected(
+    files: dict[str, bytes], change: dict[str, object]
+) -> None:
+    files["raw/inventory.json"] = json.dumps(
+        json.loads(files["raw/inventory.json"]) | change
+    ).encode()
+    _reseal(files, "raw/inventory.json")
+    with pytest.raises(BundleError, match="inventory"):
+        check_contents(files)
+
+
+def test_a_bundle_without_inventory_is_rejected(files: dict[str, bytes]) -> None:
+    del files["raw/inventory.json"]
+    manifest = json.loads(files["manifest.json"])
+    del manifest["files"]["raw/inventory.json"]
+    files["manifest.json"] = json.dumps(manifest).encode()
+    with pytest.raises(BundleError, match="inventory.json is missing"):
+        check_contents(files)
+
+
+def test_an_older_format_is_refused_with_advice(files: dict[str, bytes]) -> None:
+    manifest = json.loads(files["manifest.json"]) | {"schema_version": "2"}
+    files["manifest.json"] = json.dumps(manifest).encode()
+    with pytest.raises(BundleError, match="Use the Sentinel version that wrote it"):
+        check_contents(files)

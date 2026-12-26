@@ -6,7 +6,7 @@ are interchangeable as long as they satisfy the Protocol.
 """
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -24,12 +24,15 @@ class ParsedOutput:
         tool_version: The scanner's version, if its report states it.
         parse_error: Why no verdict can be drawn (crashed, no JSON, wrong shape,
             incomplete scan). None when the report is usable.
+        files_read: Path → type of each file the scanner says it read completely.
+            None if its report doesn't say.
     """
 
     findings: tuple[Finding, ...] = ()
     notes: tuple[str, ...] = ()
     tool_version: str | None = None
     parse_error: str | None = None
+    files_read: Mapping[str, str] | None = None
 
     @property
     def finding_count(self) -> int:

@@ -42,13 +42,16 @@ class SemgrepParser:
 
         notes = [f"partly unchecked, could not parse: {_describe(problems)}"] if problems else []
         paths = report.get("paths")
+        files_read = None
         if isinstance(paths, dict) and isinstance(paths.get("scanned"), list):
             notes.append(f"files scanned: {len(paths['scanned'])}")
+            files_read = {clean(path): "" for path in paths["scanned"]}
 
         return ParsedOutput(
             findings=tuple(_finding(result) for result in results),
             notes=tuple(notes),
             tool_version=clean(report.get("version")) or None,
+            files_read=files_read,
         )
 
 

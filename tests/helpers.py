@@ -3,9 +3,24 @@
 from sentinel.core.config import ScannerType
 from sentinel.core.executor import make_result
 from sentinel.core.policy import Policy
+from sentinel.models.inventory import DependencyFile, Inventory
 from sentinel.models.scan_result import ScanResult
 
 TARGET_HASH = ("directory-tree-sha256", "ab" * 32)
+
+
+def make_inventory(*unpinned: str, pinned: tuple[str, ...] = (), **sources: int) -> Inventory:
+    """`make_inventory("a/requirements.txt", pinned=("go.mod",), py=3)`"""
+    files = [(p, False) for p in unpinned] + [(p, True) for p in pinned]
+    return Inventory(
+        kind="folder",
+        dependency_files=tuple(DependencyFile(path=p, pinned=ok) for p, ok in sorted(files)),
+        source_files={f".{suffix}": n for suffix, n in sources.items()},
+        skipped=(),
+    )
+
+
+NOTHING_DECLARED = make_inventory()
 
 TYPES = {
     "semgrep": ScannerType.SAST,

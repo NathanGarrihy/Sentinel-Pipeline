@@ -11,6 +11,7 @@ Bundle layout:
     ├── pdr/                          # Policy Decision Records
     │   └── pdr-{name}.json
     ├── raw/                          # What each scanner printed, byte for byte
+    │   ├── inventory.json            # What there was to check, listed by Sentinel itself
     │   ├── {name}-output.json
     │   └── {name}-stderr.txt
     └── policy/                       # What judged: sentinel.yaml, rules, VEX, evidence
@@ -42,10 +43,12 @@ from sentinel.core.executor import ExecutorProtocol
 from sentinel.core.hashing import sha256_hex
 from sentinel.core.pdr_factory import evidence_path, overall_verdict
 from sentinel.core.policy import Policy
+from sentinel.models.inventory import Inventory
 from sentinel.models.pdr import PDR_SCHEMA_VERSION, PolicyDecisionRecord
 from sentinel.models.scan_result import ScanResult
 
 MANIFEST = "manifest.json"
+INVENTORY = "raw/inventory.json"
 SIGNATURE = "signature.cosign-bundle.json"
 SIGNING_STATUS = "signing_status.json"
 
@@ -81,6 +84,7 @@ def build_bundle(
     scan_results: list[ScanResult],
     pdrs: list[PolicyDecisionRecord],
     policy: Policy,
+    inventory: Inventory,
     executor: ExecutorProtocol,
     output_path: Path,
     skip_signing: bool = False,
@@ -92,6 +96,7 @@ def build_bundle(
         scan_results: One ScanResult per scanner, in config order.
         pdrs:         One PDR per scan result, in the same order.
         policy:       The policy that judged them; its files go into the bundle.
+        inventory:    What there was to check, as the PDRs were judged with.
         executor:     ExecutorProtocol used to invoke cosign (Rule A — no raw subprocess).
         output_path:  Destination path for the evidence.zip file.
         skip_signing: If True, skip cosign entirely (signing_status = "skipped").
@@ -101,6 +106,7 @@ def build_bundle(
         BundleResult describing the output path and signing outcome.
     """
     files = {f"policy/{name}": data for name, data in policy.files.items()}
+    files[INVENTORY] = inventory.model_dump_json(indent=2).encode()
     for scan_result, pdr in zip(scan_results, pdrs, strict=True):
         name = scan_result.scanner_name
         files[evidence_path(name)] = scan_result.result.stdout_bytes

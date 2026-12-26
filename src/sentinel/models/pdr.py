@@ -11,7 +11,7 @@ class Decision(StrEnum):
     WARNING_ACCEPTED = "WARNING_ACCEPTED"
 
 
-PDR_SCHEMA_VERSION = "2"
+PDR_SCHEMA_VERSION = "3"
 
 
 class PolicyDecisionRecord(BaseModel):
@@ -29,7 +29,8 @@ class PolicyDecisionRecord(BaseModel):
         evidence_path: Raw scanner output in the bundle.
         evidence_sha256: SHA-256 of that file.
         exit_code: What the scanner exited with. It only tells "ran" from "broke".
-        finding_count: Everything the scanner reported, below the threshold or not.
+        finding_count: Everything the scanner reported, below the threshold or not, plus the
+            dependency files that it should have read and didn't.
         over_threshold: Findings that block the release.
         accepted: Findings that would block, but were accepted by a named person or VEX author.
         notes: Anything a reader should know, e.g. files the scanner could not parse.

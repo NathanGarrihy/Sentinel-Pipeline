@@ -26,6 +26,7 @@ from pydantic import ValidationError
 
 from sentinel import __version__
 from sentinel.core.bundler import (
+    INVENTORY,
     MANIFEST,
     SIGNATURE,
     SIGNING_STATUS,
@@ -34,10 +35,12 @@ from sentinel.core.bundler import (
 )
 from sentinel.core.config import ConfigParseError, ScannerConfig
 from sentinel.core.executor import ExecutorProtocol, make_result
-from sentinel.core.hashing import hash_target, sha256_hex
+from sentinel.core.hashing import DIRECTORY, hash_target, sha256_hex
+from sentinel.core.inventory import take_inventory
 from sentinel.core.orchestrator import inject_target
 from sentinel.core.pdr_factory import build_pdr, evidence_path, overall_verdict
 from sentinel.core.policy import SAFE_NAME, Policy
+from sentinel.models.inventory import Inventory
 from sentinel.models.pdr import PDR_SCHEMA_VERSION, Decision, PolicyDecisionRecord
 from sentinel.models.scan_result import ScanResult
 
@@ -55,6 +58,7 @@ class Contents:
     verdict: Decision
     policy_sha256: str
     pdrs: tuple[PolicyDecisionRecord, ...]
+    inventory: Inventory
 
 
 def read_bundle(path: Path) -> dict[str, bytes]:
@@ -144,7 +148,8 @@ def check_contents(files: Mapping[str, bytes]) -> Contents:
     except ConfigParseError as exc:
         raise BundleError(f"the policy in the bundle is not usable: {exc}") from exc
 
-    expected = {f"{prefix}{name}" for name in policy.files}
+    inventory = _inventory(files)
+    expected = {INVENTORY, *(f"{prefix}{name}" for name in policy.files)}
     pdrs = []
     for scanner in policy.config.scanners:
         paths = (pdr_path(scanner.name), evidence_path(scanner.name), stderr_path(scanner.name))
@@ -153,7 +158,7 @@ def check_contents(files: Mapping[str, bytes]) -> Contents:
                 raise BundleError(f"{path} is missing, though the policy runs {scanner.name}")
         expected.update(paths)
         try:
-            pdrs.append(_check_pdr(files, policy, scanner))
+            pdrs.append(_check_pdr(files, policy, inventory, scanner))
         except BundleError as exc:
             written_by = manifest.get("sentinel_version")
             hint = "" if written_by == __version__ else f" (written by Sentinel {written_by!r})"
@@ -162,8 +167,10 @@ def check_contents(files: Mapping[str, bytes]) -> Contents:
         raise BundleError(f"no scanner in the policy accounts for {sorted(unexpected)}")
     if len({(pdr.target, pdr.input_hash_kind, pdr.input_hash) for pdr in pdrs}) != 1:
         raise BundleError("the records are not all about the same target")
+    if any((pdr.input_hash_kind == DIRECTORY) != (inventory.kind == "folder") for pdr in pdrs):
+        raise BundleError(f"{INVENTORY} and the records disagree on what kind of target it was")
 
-    contents = Contents(overall_verdict(policy, pdrs), policy.sha256, tuple(pdrs))
+    contents = Contents(overall_verdict(policy, pdrs), policy.sha256, tuple(pdrs), inventory)
     for key, actual in (
         ("verdict", contents.verdict),
         ("policy_sha256", policy.sha256),
@@ -186,8 +193,20 @@ def _manifest(files: Mapping[str, bytes]) -> dict[str, Any]:
     if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), dict):
         raise BundleError(f"{MANIFEST} does not list the files")
     if manifest.get("schema_version") != PDR_SCHEMA_VERSION:
-        raise BundleError(f"unsupported schema version: {manifest.get('schema_version')!r}")
+        raise BundleError(
+            f"it has format {manifest.get('schema_version')!r} and this Sentinel checks format "
+            f"{PDR_SCHEMA_VERSION!r}. Use the Sentinel version that wrote it"
+        )
     return manifest
+
+
+def _inventory(files: Mapping[str, bytes]) -> Inventory:
+    if INVENTORY not in files:
+        raise BundleError(f"{INVENTORY} is missing")
+    try:
+        return Inventory.model_validate_json(files[INVENTORY])
+    except ValidationError as exc:
+        raise BundleError(f"{INVENTORY} is not valid: {exc.errors()[0]['msg']}") from exc
 
 
 def _check_hashes(files: Mapping[str, bytes], listed: Mapping[str, object]) -> None:
@@ -202,7 +221,7 @@ def _check_hashes(files: Mapping[str, bytes], listed: Mapping[str, object]) -> N
 
 
 def _check_pdr(
-    files: Mapping[str, bytes], policy: Policy, scanner: ScannerConfig
+    files: Mapping[str, bytes], policy: Policy, inventory: Inventory, scanner: ScannerConfig
 ) -> PolicyDecisionRecord:
     """Rebuild the record from the raw evidence and the policy; it must come out identical.
 
@@ -225,7 +244,7 @@ def _check_pdr(
         ),
     )
     target_hash = (stated.input_hash_kind, stated.input_hash)
-    rebuilt = build_pdr(scan_result, policy, target_hash, now=stated.timestamp)
+    rebuilt = build_pdr(scan_result, policy, target_hash, inventory, now=stated.timestamp)
     for field in PolicyDecisionRecord.model_fields:
         if getattr(stated, field) != getattr(rebuilt, field):
             raise BundleError(
@@ -239,11 +258,13 @@ def check_target(contents: Contents, target: str) -> None:
     """Check that a local file or folder is the one that was scanned.
 
     Raises:
-        BundleError: If its hash differs.
+        BundleError: If its hash differs, or the inventory in the bundle is not its inventory.
     """
     kind, digest = hash_target(target)
     if any((pdr.input_hash_kind, pdr.input_hash) != (kind, digest) for pdr in contents.pdrs):
         raise BundleError(f"{target} is not what was scanned: its hash is {digest} ({kind})")
+    if take_inventory(target) != contents.inventory:
+        raise BundleError(f"{INVENTORY} does not describe {target}")
 
 
 Signature = Literal["verified", "unsigned", "not checked"]

@@ -40,6 +40,7 @@ class CheckovParser:
 
         findings: list[Finding] = []
         skipped: list[str] = []
+        checked = False
         version = ""
         for entry in entries:
             entry = expect_dict(entry, "report")
@@ -47,6 +48,7 @@ class CheckovParser:
             version = clean(summary.get("checkov_version")) or version
             if "results" not in entry and entry.get("failed") == 0 and "passed" in entry:
                 continue  # counters only: no file checkov knows how to check
+            checked = True
             results = expect_dict(entry.get("results"), "'results'")
             unparsed = expect_list(results, "parsing_errors", optional=True)
             if unparsed:
@@ -57,9 +59,12 @@ class CheckovParser:
                 for check in objects(results, "skipped_checks", optional=True)
             ]
 
+        notes = [f"checks skipped by code comments: {', '.join(skipped)}"] if skipped else []
+        if not checked:
+            notes.append("nothing to check: no file of a kind that checkov knows")
         return ParsedOutput(
             findings=tuple(findings),
-            notes=(f"checks skipped by code comments: {', '.join(skipped)}",) if skipped else (),
+            notes=tuple(notes),
             tool_version=version or None,
         )
 

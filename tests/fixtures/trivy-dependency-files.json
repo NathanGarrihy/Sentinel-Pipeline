@@ -1,0 +1,118 @@
+{
+  "SchemaVersion": 2,
+  "Trivy": {
+    "Version": "0.69.3"
+  },
+  "ReportID": "01a2b4b5-3948-79b4-b8e2-2020e0ea27cc",
+  "CreatedAt": "2026-12-26T23:35:05.288636891Z",
+  "ArtifactName": "/src",
+  "ArtifactType": "filesystem",
+  "Results": [
+    {
+      "Target": "mixed/requirements.txt",
+      "Class": "lang-pkgs",
+      "Type": "pip",
+      "Packages": [
+        {
+          "Name": "packaging",
+          "Identifier": {
+            "PURL": "pkg:pypi/packaging@24.0",
+            "UID": "494f66ed5a3b60ad"
+          },
+          "Version": "24.0",
+          "Locations": [
+            {
+              "StartLine": 1,
+              "EndLine": 1
+            }
+          ],
+          "AnalyzedBy": "pip"
+        }
+      ]
+    },
+    {
+      "Target": "pom-no-version/pom.xml",
+      "Class": "lang-pkgs",
+      "Type": "pom",
+      "Packages": [
+        {
+          "ID": "a:b:1::91e94731",
+          "Name": "a:b",
+          "Identifier": {
+            "PURL": "pkg:maven/a/b@1",
+            "UID": "3444a3e6cb47ee90"
+          },
+          "Version": "1",
+          "Relationship": "root",
+          "AnalyzedBy": "pom"
+        },
+        {
+          "ID": "org.yaml:snakeyaml::5ed30889",
+          "Name": "org.yaml:snakeyaml",
+          "Identifier": {
+            "PURL": "pkg:maven/org.yaml/snakeyaml",
+            "UID": "e268f20a0dbcbd62"
+          },
+          "Relationship": "direct",
+          "Locations": [
+            {
+              "StartLine": 1,
+              "EndLine": 1
+            }
+          ],
+          "AnalyzedBy": "pom"
+        }
+      ]
+    },
+    {
+      "Target": "pom/pom.xml",
+      "Class": "lang-pkgs",
+      "Type": "pom",
+      "Packages": [
+        {
+          "ID": "a:b:1::3a6d90de",
+          "Name": "a:b",
+          "Identifier": {
+            "PURL": "pkg:maven/a/b@1",
+            "UID": "a9f16b2fe5c5b444"
+          },
+          "Version": "1",
+          "Relationship": "root",
+          "AnalyzedBy": "pom"
+        }
+      ]
+    },
+    {
+      "Target": "uv/uv.lock",
+      "Class": "lang-pkgs",
+      "Type": "uv",
+      "Packages": [
+        {
+          "ID": "a@1",
+          "Name": "a",
+          "Identifier": {
+            "PURL": "pkg:pypi/a@1",
+            "UID": "5c6185ca0c5ebffb"
+          },
+          "Version": "1",
+          "Relationship": "root",
+          "DependsOn": [
+            "packaging@24.0"
+          ],
+          "AnalyzedBy": "uv"
+        },
+        {
+          "ID": "packaging@24.0",
+          "Name": "packaging",
+          "Identifier": {
+            "PURL": "pkg:pypi/packaging@24.0",
+            "UID": "97c22f2ca4b611e3"
+          },
+          "Version": "24.0",
+          "Relationship": "direct",
+          "AnalyzedBy": "uv"
+        }
+      ]
+    }
+  ]
+}
