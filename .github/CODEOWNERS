@@ -1,0 +1,8 @@
+# Who must approve a change. GitHub reads this file from the base branch, so a pull request
+# can't remove its own reviewer. It only blocks a merge if the ruleset on main has
+# "Require review from Code Owners" switched on.
+#
+# Everything is owned, not just .github/: the source, the policy and the rules are all part of
+# the gate, and a new rule or VEX file is covered from the start. The last matching line wins,
+# so a line added below can take files away from the owner.
+* @NathanGarrihy
