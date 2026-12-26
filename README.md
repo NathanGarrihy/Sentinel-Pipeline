@@ -84,7 +84,7 @@ Everything is in `sentinel.yaml`; a misspelt key is an error.
 A pull request can't weaken the gate by editing `sentinel.yaml` or the rules, with ignore files (`.semgrepignore`, `.trivyignore`, `trivy.yaml`, `.checkov.yaml`) or with `nosemgrep` comments. A policy change takes effect once it is merged.
 
 ### What it does not prove
-* **A pull request can edit the workflow file itself.** Nothing inside the repository can stop that. Require review for `.github/` (CODEOWNERS plus branch protection), or run the workflow from an organisation ruleset.
+* **A pull request can edit the workflow file itself.** Nothing inside the repository can stop that. `.github/CODEOWNERS` names who must review, but it only blocks a merge if a ruleset on `main` requires a pull request and review from code owners. Anyone who can bypass that ruleset can bypass the gate. An organisation can also run the workflow from an organisation ruleset.
 * **A signature says who made the bundle, not that the scan was good.** If the runner or a scanner is compromised, the evidence is too. `verify` can't recompute the exit codes, the time, or (without `--target`) the hash of what was scanned.
 * **An unsigned bundle proves nothing about its origin.** Pull request bundles are unsigned, because code from a branch must not run beside a signing token. Bundles from `main` are signed keyless; verify those with `--issuer https://token.actions.githubusercontent.com` and `--identity https://github.com/<owner>/<repo>/.github/workflows/evidence.yml@refs/heads/main`.
 * **PASS means the scanners found nothing over the threshold.** They miss things, and the rules in `.semgrep.yml` are a small Python set. Code that semgrep can't parse is noted in the record, not blocked.

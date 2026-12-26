@@ -139,3 +139,15 @@ def test_no_branch_controlled_text_is_pasted_into_a_script() -> None:
 def test_no_privileged_pull_request_trigger() -> None:
     """Passes on the base version; pull_request_target would hand secrets to branch code."""
     assert not any("pull_request_target" in (load(p).get("on") or {}) for p in WORKFLOWS)
+
+
+def test_every_file_has_a_code_owner() -> None:
+    """A pull request can edit the workflow that judges it; only a required review stops that.
+
+    The last matching line wins, and a line without an owner removes the review.
+    """
+    text = (REPO / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+    lines = [line.split("#")[0].split() for line in text.splitlines()]
+    entries = [line for line in lines if line]
+    assert entries and entries[0][0] == "*"
+    assert all(len(entry) > 1 for entry in entries), "a line without an owner"
