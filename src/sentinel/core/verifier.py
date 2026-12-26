@@ -277,5 +277,15 @@ def check_signature(
             + ["--bundle", str(Path(folder) / SIGNATURE), str(Path(folder) / MANIFEST)]
         )
     if result.exit_code != 0:
-        raise BundleError(f"the signature does not hold: {result.stderr.strip()[-400:]}")
+        raise BundleError(f"the signature does not hold: {_ending(result.stderr)}")
     return "verified"
+
+
+def _ending(text: str, limit: int = 400) -> str:
+    """The last lines of a tool's message, where the cause is. Never starts inside a line
+    without saying so."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    _, newline, whole_lines = text[-limit:].partition("\n")
+    return whole_lines if newline else f"...{text[-limit:]}"

@@ -11,8 +11,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from sentinel.core.bundler import build_bundle
+from sentinel.core.executor import make_result
 from sentinel.core.pdr_factory import build_all_pdrs
-from sentinel.core.verifier import BundleError, check_contents, read_bundle
+from sentinel.core.verifier import BundleError, check_contents, check_signature, read_bundle
 from tests.helpers import TARGET_HASH, make_policy, make_scan_result
 
 RECORD = "pdr/pdr-semgrep.json"
@@ -53,3 +54,20 @@ def test_hash_check_covers_every_listed_file(files: dict[str, bytes], name: str)
     files[name] += b"\n"
     with pytest.raises(BundleError, match=f"^{name} was changed"):
         check_contents(files)
+
+
+@pytest.mark.parametrize(
+    ("said", "shown"),
+    [
+        ("short reason", "short reason"),
+        ("Error: " + "x" * 500 + "\nmain.go:74: the cause", "main.go:74: the cause"),
+        ("y" * 500, "..." + "y" * 400),
+    ],
+)
+def test_a_long_signature_error_is_not_cut_inside_a_line(said: str, shown: str) -> None:
+    executor = MagicMock()
+    executor.execute.return_value = make_result(b"", said.encode(), 1)
+    files = {"manifest.json": b"{}", "signature.cosign-bundle.json": b"{}"}
+    with pytest.raises(BundleError) as error:
+        check_signature(files, executor, ["--key", "k"])
+    assert str(error.value) == f"the signature does not hold: {shown}"
