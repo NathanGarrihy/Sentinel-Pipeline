@@ -24,7 +24,7 @@ flowchart LR
 ```
 
 * **Decisions come from findings.** The exit code only says whether the scanner ran. A scanner that crashed, timed out or printed something unexpected is a FAIL.
-* **"Nothing found" is not "nothing checked".** Sentinel makes its own list of the files that declare dependencies. If no scanner read one of them, for example a `pyproject.toml` without a lock file, that is a FAIL. Code in a language that no rule covers is noted in the record.
+* **"Nothing found" is not "nothing checked".** Sentinel makes its own list of the files that declare dependencies. If no scanner read one of them, for example a `pyproject.toml` without a lock file, that is a FAIL. So is a code scanner that read no file at all, although there is source code. If it read some, code in a language that no rule covers is only noted in the record.
 * **Risks can be accepted, but not silently.** An entry in `sentinel.yaml` names one finding, one package or file, a reason, an approver and an expiry date. An [OpenVEX](https://openvex.dev) statement by a trusted author works too. Both give `WARNING_ACCEPTED`, and the record says who accepted what, and why.
 * **Each Policy Decision Record (PDR)** holds hashes of what was scanned, of the policy and of the raw report, the command that ran, the findings that count, and the reason in one sentence.
 * **The bundle can be re-judged.** `sentinel verify` recomputes every hash, repeats every decision from the raw reports and the policy inside the bundle, and checks the signature.
@@ -52,6 +52,8 @@ To accept the finding, add this at the end of `sentinel.yaml` (in line with `fai
 ```
 
 Dependencies that no scanner read are a finding too, called `unscanned-dependencies`, with the file's path as its `package`. Fix it with a lock file, or by pinning every line of `requirements.txt` with `==`. If neither is possible yet, accept it in the same way.
+
+`unscanned-source` means that the code scanner read nothing. Either no rule covers your language: add rules, or accept it with `package: .`. Or semgrep left the choice of files to git: put `--no-git-ignore` in its command.
 
 To see a signature checked without a CI identity, use a key pair:
 

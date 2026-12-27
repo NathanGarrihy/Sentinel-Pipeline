@@ -191,6 +191,35 @@ accepted_risks:
         assert judgement.decision == Decision.PASS
         assert "not checked by any rule: 8 .java, 1 .js" in judgement.notes
 
+    @pytest.mark.parametrize("paths", ['{"scanned": []}', "{}", "null"])
+    def test_a_code_scanner_that_read_nothing_blocks(self, paths: str) -> None:
+        """Semgrep does this, with exit code 0, if git refuses to list the files."""
+        result = make_scan_result("semgrep", f'{{"results": [], "paths": {paths}}}')
+        policy = make_policy("fail_on: {sast: critical}")
+        judgement = judge(result, policy, make_inventory(py=3), TODAY)
+        assert judgement.decision == Decision.FAIL
+        assert "unscanned-source in ." in judgement.reason
+        assert "not checked by any rule: 3 .py" in judgement.notes
+        # Without source code, there was nothing to read.
+        assert judge(result, policy, make_inventory(), TODAY).decision == Decision.PASS
+
+    def test_code_without_rules_can_be_accepted_for_a_while(self) -> None:
+        rules = """
+accepted_risks:
+  - id: unscanned-source
+    package: .
+    reason: Java only, rules planned.
+    approver: Jane Doe
+    expires: 2026-06-01
+"""
+        result = make_scan_result("semgrep", '{"results": [], "paths": {"scanned": []}}')
+        for day, decision in (
+            (date(2026, 6, 1), Decision.WARNING_ACCEPTED),
+            (date(2026, 6, 2), Decision.FAIL),
+        ):
+            judgement = judge(result, make_policy(rules), make_inventory(java=8), day)
+            assert judgement.decision == decision
+
 
 class TestOverallVerdict:
     def _verdict(self, required: str, broken: str) -> Decision:
