@@ -8,7 +8,8 @@ from sentinel.models.execution import ExecutionResult
 
 
 def _python(code: str) -> list[str]:
-    return [sys.executable, "-c", code]
+    same_newlines = "import sys; sys.stdout.reconfigure(newline='\\n');"  # Windows prints \r\n
+    return [sys.executable, "-c", same_newlines + code]
 
 
 class TestToolExecutor:
@@ -48,6 +49,18 @@ class TestToolExecutor:
         assert time.monotonic() - started < 10
         assert result.exit_code == 124
         assert result.stdout == "partial\n"
+        assert "killed after 1 seconds" in result.stderr
+
+    def test_timeout_does_not_wait_for_a_child_that_got_away(self) -> None:
+        """The tool is gone, but what it started still holds the output open."""
+        code = (
+            "import subprocess;"
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])"
+        )
+        started = time.monotonic()
+        result = ToolExecutor(timeout=1).execute(_python(code))
+        assert time.monotonic() - started < 15
+        assert result.exit_code == 124
         assert "killed after 1 seconds" in result.stderr
 
     def test_runs_in_the_given_folder(self, tmp_path) -> None:
