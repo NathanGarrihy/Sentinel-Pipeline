@@ -3,6 +3,7 @@
 The rules for what trivy leaves out were tried on the real trivy 0.69.3.
 """
 
+import time
 from pathlib import Path
 
 import pytest
@@ -88,6 +89,23 @@ def test_declares_nothing(tmp_path: Path, name: str, text: str) -> None:
 def test_pinned(tmp_path: Path, line: str, pinned: bool) -> None:
     _write(tmp_path, "requirements.txt", line)
     assert _found(tmp_path) == {"requirements.txt": pinned}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "flask" + " " * 100_000 + "x",
+        "flask==3.0.0" + " " * 100_000 + "x",
+        "flask==3.0.0 ;" + " --hash=x" * 20_000 + " a#b",
+        "-r" + "=" * 100_000 + " a b",
+    ],
+    ids=["before-version", "after-version", "hashes", "include"],
+)
+def test_a_hostile_line_does_not_stall_the_gate(line: str, tmp_path: Path) -> None:
+    _write(tmp_path, "requirements.txt", line)
+    start = time.perf_counter()
+    assert _found(tmp_path) == {"requirements.txt": False}
+    assert time.perf_counter() - start < 2  # milliseconds; most of a minute if it is quadratic
 
 
 def test_undecodable_file_counts_as_declaring(tmp_path: Path) -> None:

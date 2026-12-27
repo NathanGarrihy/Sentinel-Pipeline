@@ -103,8 +103,11 @@ def _is_requirements(name: str, folder: str) -> bool:
 
 
 # The only form trivy reads in full: one exact version, maybe with a marker and hashes.
+# "*+" and "++" never give back what they matched. With plain "*" and "+", one very long line made
+# to almost match would keep the gate busy for hours.
 _PINNED = re.compile(
-    r"[\w.-]+\s*(\[[^\]]*\])?\s*==\s*[^\s*,;=]+\s*(;[^#]*?)?(\s+--hash[= ]\S+)*", re.ASCII
+    r"[\w.-]++\s*+(\[[^\]]*+\]\s*+)?==\s*+[^\s*,;=]++(\s*+;[^#]*+|(\s++--hash[= ]\S++)*+)",
+    re.ASCII,
 )
 
 
@@ -124,7 +127,7 @@ def _is_harmless_option(line: str) -> bool:
     """
     if not line.startswith("-"):
         return False
-    include = re.fullmatch(r"(?:-r|--requirement)[\s=]*(\S+)", line)
+    include = re.fullmatch(r"(?:-r|--requirement)[\s=]*+(\S+)", line)
     if include:
         return re.split(r"[/\\]", include[1])[-1] == "requirements.txt"
     if line in ("-e .", "--editable ."):
