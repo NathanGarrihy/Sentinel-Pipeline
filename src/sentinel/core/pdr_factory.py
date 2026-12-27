@@ -4,8 +4,9 @@ This module is the policy enforcement heart of Sentinel. For each scanner, `judg
   1. Routes the scanner's stdout through the appropriate parser.
   2. Drops findings below the policy's threshold (they are still counted).
   3. Sets aside findings that a named person or a trusted VEX statement has accepted.
-  4. Adds a finding for each file whose declared dependencies no scanner read, and notes
-     what else was left out. A person can accept such a finding like any other.
+  4. Adds a finding for each file whose declared dependencies no scanner read, and one if a
+     code scanner read no file at all. Notes what else was left out. A person can accept such
+     a finding like any other.
   5. Decides: broken scan or anything left → FAIL, only accepted ones → WARNING_ACCEPTED,
      nothing over the threshold → PASS.
 
@@ -45,6 +46,7 @@ _PARSERS: dict[str, ScannerParser] = {
 
 
 UNSCANNED = "unscanned-dependencies"
+UNSCANNED_SOURCE = "unscanned-source"
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,9 +136,16 @@ def _gaps(
 ) -> tuple[list[Finding], list[str]]:
     """What this kind of scanner should have read but didn't: (findings, notes)."""
     read = parsed.files_read
-    if kind is ScannerType.SAST and read is not None:
-        missed = unchecked_sources(inventory, read)
-        return [], [f"not checked by any rule: {', '.join(missed)}"] if missed else []
+    if kind is ScannerType.SAST:
+        missed = unchecked_sources(inventory, read or {})
+        if not missed:
+            return [], []
+        notes = [f"not checked by any rule: {', '.join(missed)}"]
+        if read:
+            return [], notes
+        # Either no rule fits this code, or the scanner looked in the wrong place. Its report
+        # is the same for both, so a person has to say which. "." is the whole target.
+        return [Finding(id=UNSCANNED_SOURCE, severity=Severity.UNKNOWN, package=".")], notes
     if kind is not ScannerType.SCA:
         return [], []
     if inventory.kind != "folder":

@@ -24,13 +24,13 @@ flowchart LR
 ```
 
 * **Decisions come from findings.** The exit code only says whether the scanner ran. A scanner that crashed, timed out or printed something unexpected is a FAIL.
-* **"Nothing found" is not "nothing checked".** Sentinel makes its own list of the files that declare dependencies. If no scanner read one of them, for example a `pyproject.toml` without a lock file, that is a FAIL. Code in a language that no rule covers is noted in the record.
+* **"Nothing found" is not "nothing checked".** Sentinel makes its own list of the files that declare dependencies. If no scanner read one of them, for example a `pyproject.toml` without a lock file, that is a FAIL. So is a code scanner that read no file at all, although there is source code. If it read some, code in a language that no rule covers is only noted in the record.
 * **Risks can be accepted, but not silently.** An entry in `sentinel.yaml` names one finding, one package or file, a reason, an approver and an expiry date. An [OpenVEX](https://openvex.dev) statement by a trusted author works too. Both give `WARNING_ACCEPTED`, and the record says who accepted what, and why.
 * **Each Policy Decision Record (PDR)** holds hashes of what was scanned, of the policy and of the raw report, the command that ran, the findings that count, and the reason in one sentence.
 * **The bundle can be re-judged.** `sentinel verify` recomputes every hash, repeats every decision from the raw reports and the policy inside the bundle, and checks the signature.
 
 ## Try it in two minutes
-You need Python 3.12+, and [semgrep](https://semgrep.dev), [trivy](https://trivy.dev) and [syft](https://github.com/anchore/syft) in your `PATH` (checkov is optional; the versions CI uses are in `.github/actions/install-scanners`).
+Use the [Docker image](#with-docker), or install the tools. For the second you need Python 3.12+, and [semgrep](https://semgrep.dev), [trivy](https://trivy.dev) and [syft](https://github.com/anchore/syft) in your `PATH` (checkov is optional; the versions CI uses are in `.github/actions/install-scanners`).
 
 ```bash
 pip install -e .
@@ -53,6 +53,8 @@ To accept the finding, add this at the end of `sentinel.yaml` (in line with `fai
 
 Dependencies that no scanner read are a finding too, called `unscanned-dependencies`, with the file's path as its `package`. Fix it with a lock file, or by pinning every line of `requirements.txt` with `==`. If neither is possible yet, accept it in the same way.
 
+`unscanned-source` means that the code scanner read nothing. Either no rule covers your language: add rules, or accept it with `package: .`. Or semgrep left the choice of files to git: put `--no-git-ignore` in its command.
+
 To see a signature checked without a CI identity, use a key pair:
 
 ```bash
@@ -64,6 +66,22 @@ sentinel verify evidence.zip --key cosign.pub --target /tmp/demo
 `verify` exits 0 only if the bundle is intact, signed by the signer you named, and its gate let the release through. Otherwise: 1 not intact or wrong signature, 3 unsigned or no signer named, 4 genuine but the gate said FAIL.
 
 Write the bundle outside the scanned folder (`-o`) if you want to use `--target` afterwards, or the bundle itself changes the folder's hash.
+
+### With Docker
+The image holds Sentinel, the four scanners and cosign, in the versions CI uses. It is not published; build it yourself (linux/amd64):
+
+```bash
+docker build -t sentinel .
+
+mkdir -p out
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v sentinel-cache:/cache -v /tmp/demo:/code:ro -v "$PWD/out:/out" \
+  sentinel scan /code -o /out/evidence.zip --skip-signing
+```
+
+* **The policy is this repository's**, unless you mount your own folder with `-v /path/to/policy:/policy:ro`. A policy inside `/code` is never used.
+* **Scan a clean checkout**, without `.venv` or `node_modules`. A scanner that takes longer than 5 minutes is stopped, and that is a FAIL. The first scan also downloads Trivy's vulnerability database (150 MB, kept in `sentinel-cache`).
+* **Docker Desktop on Windows** shows every mounted file as executable, so `input_hash` differs from the one CI computes for the same code. Use `verify --target` in the same setup as the scan.
 
 ## Policy
 Everything is in `sentinel.yaml`; a misspelt key is an error.
@@ -102,7 +120,7 @@ A pull request can't weaken the gate by editing `sentinel.yaml` or the rules, wi
 ## 🚀 Technical Stack
 * **Orchestration:** GitHub Actions
 * **Application:** Python 3.12 CLI (Typer, Pydantic)
-* **Planned (not yet built):** FastAPI service, Docker packaging, Terraform / LocalStack environment
+* **Planned (not yet built):** FastAPI service, Terraform / LocalStack environment
 * **Security Tools:** Semgrep, Trivy, Syft, Checkov, Cosign
 
 Development: `pip install -e ".[dev]"`, then `ruff check . && mypy && pytest`. `tests/redteam/` tries to get a bad release past the real CLI.

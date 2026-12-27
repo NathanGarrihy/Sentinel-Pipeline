@@ -49,6 +49,8 @@ found = [] if hidden or "eval(" not in line else [
     dict(check_id="dangerous-eval", path="app.py", start=dict(line=1), end=dict(line=1),
          extra=dict(severity="ERROR", message="eval"))]
 paths = dict(scanned=["app.py"])
+if (pathlib.Path(target) / ".git").exists() and "--no-git-ignore" not in args:
+    found, paths = [], dict(scanned=[])  # what it does if git is missing or refuses to answer
 print(json.dumps(dict(version="1.157.0", results=found, errors=[], paths=paths)))
 """
 
@@ -93,6 +95,15 @@ def test_project_cannot_silence_semgrep_with_an_ignore_file(gate: Gate) -> None:
     gate.script("semgrep", FAKE_SEMGREP.format(python=sys.executable))
     (gate.project / "app.py").write_text("eval(x)\n")
     (gate.project / ".semgrepignore").write_text("app.py\n")
+    assert_blocked_by("dangerous-eval", gate)
+
+
+def test_semgrep_does_not_leave_the_choice_of_files_to_git(gate: Gate) -> None:
+    """Seen with semgrep 1.157.0: no git, or a folder of another user, and it reads 0 files."""
+    gate.use_repo_policy()
+    gate.script("semgrep", FAKE_SEMGREP.format(python=sys.executable))
+    (gate.project / "app.py").write_text("eval(x)\n")
+    (gate.project / ".git").mkdir()
     assert_blocked_by("dangerous-eval", gate)
 
 

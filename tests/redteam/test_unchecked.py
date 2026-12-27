@@ -76,6 +76,15 @@ def test_verify_repeats_the_decision_and_checks_the_inventory(project: Gate) -> 
     assert project.run("verify", bundle, "--target", ".").returncode == 1
 
 
+def test_a_code_scanner_that_read_no_file_blocks(gate: Gate) -> None:
+    gate.configure("semgrep")
+    gate.tool("semgrep", {**CLEAN["semgrep"], "paths": {"scanned": []}})
+    outcome = gate.scan()
+    assert outcome.blocked and not outcome.crashed
+    assert "unscanned-source" in outcome.output
+    assert gate.run("verify", str(outcome.bundle)).returncode == 3  # sound, but unsigned
+
+
 def test_code_in_a_language_without_rules_is_on_the_record(gate: Gate) -> None:
     gate.configure("semgrep")
     (gate.project / "App.java").write_text("class App {}\n")

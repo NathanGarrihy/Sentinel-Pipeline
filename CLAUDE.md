@@ -31,7 +31,7 @@ Sentinel does not just "scan." It generates PDRs.
 * Accepted findings give WARNING_ACCEPTED, never PASS, and the record names who accepted each one and why.
 * `judge()` in `core/pdr_factory.py` is a pure function: `sentinel verify` runs it again on the bundle. Anything a decision depends on must therefore be in the bundle.
 * **Fail closed:** output that is not clearly a complete, clean report is a FAIL. Unknown severity counts as over the threshold.
-* **Nothing checked is not a pass:** dependencies that no scanner read are a finding (`unscanned-dependencies`); other gaps are notes.
+* **Nothing checked is not a pass:** dependencies that no scanner read are a finding (`unscanned-dependencies`), and so is source code of which a code scanner read no file at all (`unscanned-source`); other gaps are notes.
 
 ### Rule C: Evidence Bundle Structure
 The `evidence.zip` must follow this structure:

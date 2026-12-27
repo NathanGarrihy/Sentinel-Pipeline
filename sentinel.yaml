@@ -5,11 +5,13 @@ sentinel:
   # Scanners run in a temporary folder that holds only this file and the files it names.
   # The options that switch off ignore files and "nosemgrep" comments stop the scanned code
   # from hiding its own findings, and so does "0" (no limit) for the largest file to read.
+  # Without "--no-git-ignore", semgrep asks git which files to read. If git is missing, or refuses
+  # because another user owns the folder, semgrep reads none and reports success.
   scanners:
     - name: semgrep
       command: ["semgrep", "scan", "--json", "--metrics=off", "--disable-version-check",
-                "--disable-nosem", "--x-ignore-semgrepignore-files", "--max-target-bytes", "0",
-                "--config", ".semgrep.yml", "{target}"]
+                "--disable-nosem", "--x-ignore-semgrepignore-files", "--no-git-ignore",
+                "--max-target-bytes", "0", "--config", ".semgrep.yml", "{target}"]
       type: sast
       required: true
 
