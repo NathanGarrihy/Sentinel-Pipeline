@@ -11,6 +11,7 @@ from sentinel.cli.common import err_console, fail, policy_or_exit
 from sentinel.core.bundler import BundleResult, build_bundle
 from sentinel.core.executor import ToolExecutor
 from sentinel.core.hashing import hash_target
+from sentinel.core.inventory import take_inventory
 from sentinel.core.orchestrator import run_scan
 from sentinel.core.pdr_factory import build_all_pdrs, overall_verdict
 from sentinel.models.pdr import Decision, PolicyDecisionRecord
@@ -96,6 +97,7 @@ def scan(
 
     try:
         target_hash = hash_target(resolved)
+        inventory = take_inventory(resolved)
     except OSError as e:
         raise fail(f"cannot read the target: {e}") from None
 
@@ -105,14 +107,14 @@ def scan(
         policy.write_to(Path(folder))
         results = run_scan(policy.config, resolved, ToolExecutor(cwd=Path(folder)))
 
-    pdrs = build_all_pdrs(results, policy, target_hash)
+    pdrs = build_all_pdrs(results, policy, target_hash, inventory)
 
     # The bundle is always written — even when scanners fail — so auditors have a
     # complete record of what ran and what was decided.
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
         bundle = build_bundle(
-            results, pdrs, policy, ToolExecutor(), output, skip_signing, signing_key
+            results, pdrs, policy, inventory, ToolExecutor(), output, skip_signing, signing_key
         )
     except OSError as e:
         raise fail(f"cannot write the bundle: {e}") from None

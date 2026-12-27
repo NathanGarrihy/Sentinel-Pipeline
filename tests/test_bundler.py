@@ -16,7 +16,7 @@ from sentinel.core.bundler import BundleResult, build_bundle
 from sentinel.core.executor import make_result
 from sentinel.core.pdr_factory import build_all_pdrs
 from sentinel.models.execution import ExecutionResult
-from tests.helpers import TARGET_HASH, make_policy, make_scan_result
+from tests.helpers import NOTHING_DECLARED, TARGET_HASH, make_policy, make_scan_result
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -27,8 +27,8 @@ def _build(path: Path, executor: MagicMock, *results, policy_version="1.0.0", **
     results = list(results) or [make_scan_result()]
     names = tuple(r.scanner_name for r in results)
     policy = make_policy(scanners=names, policy_version=policy_version)
-    pdrs = build_all_pdrs(results, policy, TARGET_HASH)
-    return build_bundle(results, pdrs, policy, executor, path, **options)
+    pdrs = build_all_pdrs(results, policy, TARGET_HASH, NOTHING_DECLARED)
+    return build_bundle(results, pdrs, policy, NOTHING_DECLARED, executor, path, **options)
 
 
 def _mock_cosign_executor(exit_code: int = 0, stderr: str = "") -> MagicMock:

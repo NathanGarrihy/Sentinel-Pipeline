@@ -4,7 +4,9 @@ This module is the policy enforcement heart of Sentinel. For each scanner, `judg
   1. Routes the scanner's stdout through the appropriate parser.
   2. Drops findings below the policy's threshold (they are still counted).
   3. Sets aside findings that a named person or a trusted VEX statement has accepted.
-  4. Decides: broken scan or anything left → FAIL, only accepted ones → WARNING_ACCEPTED,
+  4. Adds a finding for each file whose declared dependencies no scanner read, and notes
+     what else was left out. A person can accept such a finding like any other.
+  5. Decides: broken scan or anything left → FAIL, only accepted ones → WARNING_ACCEPTED,
      nothing over the threshold → PASS.
 
 `judge` uses nothing but its arguments, so `sentinel verify` can run it again on the files in
@@ -17,7 +19,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
-from sentinel.core.config import AcceptedRisk
+from sentinel.core.config import AcceptedRisk, ScannerType
+from sentinel.core.inventory import unchecked_sources, unread_dependencies
 from sentinel.core.parsers.base import ParsedOutput, ScannerParser, clean
 from sentinel.core.parsers.checkov import CheckovParser
 from sentinel.core.parsers.semgrep import SemgrepParser
@@ -25,7 +28,8 @@ from sentinel.core.parsers.syft import SyftParser
 from sentinel.core.parsers.trivy import TrivyParser
 from sentinel.core.policy import Policy
 from sentinel.core.vex import find_acceptance
-from sentinel.models.finding import AcceptedFinding, Finding
+from sentinel.models.finding import AcceptedFinding, Finding, Severity
+from sentinel.models.inventory import Inventory
 from sentinel.models.pdr import PDR_SCHEMA_VERSION, Decision, PolicyDecisionRecord
 from sentinel.models.scan_result import ScanResult
 
@@ -38,6 +42,9 @@ _PARSERS: dict[str, ScannerParser] = {
     "checkov": CheckovParser(),
     "syft": SyftParser(),
 }
+
+
+UNSCANNED = "unscanned-dependencies"
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,12 +60,15 @@ class Judgement:
     tool_version: str | None = None
 
 
-def judge(scan_result: ScanResult, policy: Policy, today: date) -> Judgement:
+def judge(
+    scan_result: ScanResult, policy: Policy, inventory: Inventory, today: date
+) -> Judgement:
     """Decide on one scanner's output.
 
     Args:
         scan_result: What ran, on what, what it printed and how it exited.
         policy:      Thresholds, accepted risks and VEX documents.
+        inventory:   What there was to check.
         today:       The day of the scan (UTC), for expiry dates.
     """
     parsed = _parse(scan_result)
@@ -73,7 +83,9 @@ def judge(scan_result: ScanResult, policy: Policy, today: date) -> Judgement:
     blocking: list[Finding] = []
     accepted: list[AcceptedFinding] = []
     notes = list(parsed.notes)
-    for reported in parsed.findings:
+    gaps, gap_notes = _gaps(scan_result.scanner_type, parsed, inventory)
+    findings = (*parsed.findings, *gaps)
+    for reported in findings:
         if not reported.severity.reaches(threshold):
             continue
         finding = _relative_to(scan_result.target, reported)
@@ -84,6 +96,7 @@ def judge(scan_result: ScanResult, policy: Policy, today: date) -> Judgement:
         else:
             blocking.append(finding)
 
+    notes += gap_notes
     if blocking:
         decision = Decision.FAIL
         reason = f"Blocked by {len(blocking)} at or above '{threshold}': {_listing(blocking)}."
@@ -96,8 +109,8 @@ def judge(scan_result: ScanResult, policy: Policy, today: date) -> Judgement:
         reason = f"The scan completed and found nothing at or above '{threshold}'."
     return Judgement(
         decision=decision,
-        reason=f"Findings: {parsed.finding_count}. {reason}",
-        finding_count=parsed.finding_count,
+        reason=f"Findings: {len(findings)}. {reason}",
+        finding_count=len(findings),
         over_threshold=tuple(blocking),
         accepted=tuple(accepted),
         notes=tuple(notes),
@@ -114,6 +127,34 @@ def _parse(scan_result: ScanResult) -> ParsedOutput:
             parse_error=f"no parser registered for scanner '{scan_result.scanner_name}'"
         )
     return parser.parse(stdout=scan_result.result.stdout, exit_code=scan_result.result.exit_code)
+
+
+def _gaps(
+    kind: ScannerType, parsed: ParsedOutput, inventory: Inventory
+) -> tuple[list[Finding], list[str]]:
+    """What this kind of scanner should have read but didn't: (findings, notes)."""
+    read = parsed.files_read
+    if kind is ScannerType.SAST and read is not None:
+        missed = unchecked_sources(inventory, read)
+        return [], [f"not checked by any rule: {', '.join(missed)}"] if missed else []
+    if kind is not ScannerType.SCA:
+        return [], []
+    if inventory.kind != "folder":
+        return [], ["the target is not a folder, so nobody looked for unread dependency files"]
+
+    unread, answered_for = unread_dependencies(inventory, read or {})
+    notes = [f"dependency files read: {_listing(read, 10) if read else 'none'}"]
+    if answered_for:
+        notes.append(f"not read, a lock file answers for them: {_listing(answered_for, 10)}")
+    if unread:
+        notes.append(
+            f"declared dependencies that were not, or not fully, read: {_listing(unread, 10)}. "
+            "Add a lock file, or pin every version"
+        )
+    if inventory.skipped:
+        notes.append(f"folders not searched for them: {_listing(inventory.skipped, 10)}")
+    # UNKNOWN always blocks: nobody can rate what nobody looked at.
+    return [Finding(id=UNSCANNED, severity=Severity.UNKNOWN, package=p) for p in unread], notes
 
 
 def _relative_to(target: str, finding: Finding) -> Finding:
@@ -162,6 +203,7 @@ def build_pdr(
     scan_result: ScanResult,
     policy: Policy,
     target_hash: tuple[str, str],
+    inventory: Inventory,
     now: datetime | None = None,
 ) -> PolicyDecisionRecord:
     """Build a single PolicyDecisionRecord from a scanner's ScanResult.
@@ -170,11 +212,12 @@ def build_pdr(
         scan_result: The ScanResult produced by the orchestrator for one scanner.
         policy:      The policy that judges it.
         target_hash: (kind, hash) from `hash_target`, taken before the scan.
+        inventory:   From `take_inventory`, taken before the scan.
         now:         Time of the decision; defaults to the current time.
     """
     now = now or datetime.now(UTC)
     name, result = scan_result.scanner_name, scan_result.result
-    judgement = judge(scan_result, policy, now.date())
+    judgement = judge(scan_result, policy, inventory, now.date())
     kind, input_hash = target_hash
     return PolicyDecisionRecord(
         schema_version=PDR_SCHEMA_VERSION,
@@ -201,10 +244,13 @@ def build_pdr(
 
 
 def build_all_pdrs(
-    scan_results: list[ScanResult], policy: Policy, target_hash: tuple[str, str]
+    scan_results: list[ScanResult],
+    policy: Policy,
+    target_hash: tuple[str, str],
+    inventory: Inventory,
 ) -> list[PolicyDecisionRecord]:
     """Build a PDR for every scan result, in the same order."""
-    return [build_pdr(result, policy, target_hash) for result in scan_results]
+    return [build_pdr(result, policy, target_hash, inventory) for result in scan_results]
 
 
 def overall_verdict(policy: Policy, pdrs: Iterable[PolicyDecisionRecord]) -> Decision:

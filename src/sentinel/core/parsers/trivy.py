@@ -8,6 +8,9 @@ Trivy exit code contract:
 Findings live in each entry of data["Results"], under four keys. `trivy fs` looks for
 secrets as well as vulnerabilities by default, so reading only "Vulnerabilities" would
 miss a leaked key. A clean report has "Results" null, empty or absent.
+
+An entry of class "lang-pkgs" is a dependency file that trivy read, listed even when it is
+clean. A file it doesn't understand is left out without a word.
 """
 
 from typing import Any
@@ -49,7 +52,26 @@ class TrivyParser:
 
         about = report.get("Trivy")
         version = clean(about.get("Version")) if isinstance(about, dict) else ""
-        return ParsedOutput(findings=tuple(findings), tool_version=version or None)
+        files_read = {
+            clean(result.get("Target")): clean(result.get("Type"))
+            for result in objects(report, "Results", optional=True)
+            if result.get("Class") == "lang-pkgs" and _is_complete(result)
+        }
+        return ParsedOutput(
+            findings=tuple(findings), tool_version=version or None, files_read=files_read
+        )
+
+
+def _is_complete(result: dict[str, Any]) -> bool:
+    """False for a pom.xml with a dependency whose version trivy could not work out.
+
+    Without a version nothing was looked up. Other formats also list packages without one, but
+    those are the project's own.
+    """
+    return result.get("Type") != "pom" or all(
+        package.get("Version") or package.get("Relationship") == "root"
+        for package in _section(result, "Packages")
+    )
 
 
 def _section(result: dict[str, Any], key: str) -> list[dict[str, Any]]:

@@ -11,7 +11,13 @@ import pytest
 from sentinel.core.pdr_factory import build_all_pdrs, judge, overall_verdict
 from sentinel.models.finding import Finding
 from sentinel.models.pdr import Decision
-from tests.helpers import TARGET_HASH, make_policy, make_scan_result
+from tests.helpers import (
+    NOTHING_DECLARED,
+    TARGET_HASH,
+    make_inventory,
+    make_policy,
+    make_scan_result,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 TODAY = date(2026, 6, 1)
@@ -30,7 +36,7 @@ def _judge(fixture: str, rules: str = "", exit_code: int = 0, today: date = TODA
     name = fixture.partition("-")[0]
     report = (FIXTURES / f"{fixture}.json").read_text(encoding="utf-8")
     policy = make_policy(rules, scanners=(name,))
-    return judge(make_scan_result(name, report, exit_code), policy, today)
+    return judge(make_scan_result(name, report, exit_code), policy, NOTHING_DECLARED, today)
 
 
 class TestRealReports:
@@ -120,16 +126,70 @@ class TestAcceptedRisks:
 class TestBrokenScans:
     def test_the_reason_quotes_the_tool(self) -> None:
         scan_result = make_scan_result("trivy", "", 1)
-        judgement = judge(scan_result, make_policy(scanners=("trivy",)), TODAY)
+        judgement = judge(scan_result, make_policy(scanners=("trivy",)), NOTHING_DECLARED, TODAY)
         assert judgement.decision == Decision.FAIL
         assert "no output (exit code 1)" in judgement.reason
 
     def test_a_command_that_never_named_the_target_is_not_a_scan_of_it(self) -> None:
         scan_result = make_scan_result("semgrep", target="/src")
         object.__setattr__(scan_result, "command", ("semgrep", "scan", "."))
-        judgement = judge(scan_result, make_policy(), TODAY)
+        judgement = judge(scan_result, make_policy(), NOTHING_DECLARED, TODAY)
         assert judgement.decision == Decision.FAIL
         assert "{target}" in judgement.reason
+
+
+def _judge_files(inventory, rules: str = "", today: date = TODAY):
+    """The real report on: a pinned-and-unpinned requirements.txt, a uv.lock, and two poms."""
+    report = (FIXTURES / "trivy-dependency-files.json").read_text(encoding="utf-8")
+    policy = make_policy(rules, scanners=("trivy",))
+    return judge(make_scan_result("trivy", report), policy, inventory, today)
+
+
+class TestUnreadDependencies:
+    def test_files_that_trivy_read_pass_and_are_named(self) -> None:
+        judgement = _judge_files(make_inventory(pinned=("pom/pom.xml", "uv/pyproject.toml")))
+        assert judgement.decision == Decision.PASS
+        assert "uv/uv.lock" in judgement.notes[0]
+        assert "uv/pyproject.toml" in judgement.notes[1]
+
+    @pytest.mark.parametrize("path", ["nolock/pyproject.toml", "pom-no-version/pom.xml"])
+    def test_a_file_that_was_left_out_blocks(self, path: str) -> None:
+        judgement = _judge_files(make_inventory(pinned=(path,)))
+        assert judgement.decision == Decision.FAIL
+        assert judgement.finding_count == 1
+        assert f"unscanned-dependencies in {path}" in judgement.reason
+
+    def test_a_listed_file_with_unpinned_lines_blocks(self) -> None:
+        """Trivy reports mixed/requirements.txt as read, without its unpinned flask."""
+        assert _judge_files(make_inventory("mixed/requirements.txt")).decision == Decision.FAIL
+
+    def test_no_threshold_lets_it_through(self) -> None:
+        inventory = make_inventory(pinned=("nolock/pyproject.toml",))
+        assert _judge_files(inventory, "fail_on: {sca: critical}").decision == Decision.FAIL
+
+    def test_a_person_can_accept_it_for_a_while(self) -> None:
+        rules = """
+accepted_risks:
+  - id: unscanned-dependencies
+    package: nolock/pyproject.toml
+    reason: Internal tool, lock file planned.
+    approver: Jane Doe
+    expires: 2026-06-01
+"""
+        inventory = make_inventory(pinned=("nolock/pyproject.toml",))
+        assert _judge_files(inventory, rules).decision == Decision.WARNING_ACCEPTED
+        assert _judge_files(inventory, rules, date(2026, 6, 2)).decision == Decision.FAIL
+        other = make_inventory(pinned=("other/pyproject.toml",))
+        assert _judge_files(other, rules).decision == Decision.FAIL
+
+    def test_code_no_rule_covers_is_noted_but_does_not_block(self) -> None:
+        report = '{"results": [], "paths": {"scanned": ["/src/a.py"]}}'
+        judgement = judge(
+            make_scan_result("semgrep", report), make_policy(),
+            make_inventory(py=1, js=1, java=8), TODAY,
+        )
+        assert judgement.decision == Decision.PASS
+        assert "not checked by any rule: 8 .java, 1 .js" in judgement.notes
 
 
 class TestOverallVerdict:
@@ -142,7 +202,8 @@ class TestOverallVerdict:
         object.__setattr__(policy, "config", config)
         clean = {"semgrep": '{"results": []}', "syft": '{"artifacts": []}'}
         results = [make_scan_result(n, "" if n == broken else clean[n]) for n in scanners]
-        return overall_verdict(policy, build_all_pdrs(results, policy, TARGET_HASH))
+        pdrs = build_all_pdrs(results, policy, TARGET_HASH, NOTHING_DECLARED)
+        return overall_verdict(policy, pdrs)
 
     def test_a_required_scanner_blocks(self) -> None:
         assert self._verdict(required="semgrep", broken="semgrep") == Decision.FAIL
