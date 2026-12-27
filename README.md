@@ -30,7 +30,7 @@ flowchart LR
 * **The bundle can be re-judged.** `sentinel verify` recomputes every hash, repeats every decision from the raw reports and the policy inside the bundle, and checks the signature.
 
 ## Try it in two minutes
-You need Python 3.12+, and [semgrep](https://semgrep.dev), [trivy](https://trivy.dev) and [syft](https://github.com/anchore/syft) in your `PATH` (checkov is optional; the versions CI uses are in `.github/actions/install-scanners`).
+Use the [Docker image](#with-docker), or install the tools. For the second you need Python 3.12+, and [semgrep](https://semgrep.dev), [trivy](https://trivy.dev) and [syft](https://github.com/anchore/syft) in your `PATH` (checkov is optional; the versions CI uses are in `.github/actions/install-scanners`).
 
 ```bash
 pip install -e .
@@ -64,6 +64,22 @@ sentinel verify evidence.zip --key cosign.pub --target /tmp/demo
 `verify` exits 0 only if the bundle is intact, signed by the signer you named, and its gate let the release through. Otherwise: 1 not intact or wrong signature, 3 unsigned or no signer named, 4 genuine but the gate said FAIL.
 
 Write the bundle outside the scanned folder (`-o`) if you want to use `--target` afterwards, or the bundle itself changes the folder's hash.
+
+### With Docker
+The image holds Sentinel, the four scanners and cosign, in the versions CI uses. It is not published; build it yourself (linux/amd64):
+
+```bash
+docker build -t sentinel .
+
+mkdir -p out
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v sentinel-cache:/cache -v /tmp/demo:/code:ro -v "$PWD/out:/out" \
+  sentinel scan /code -o /out/evidence.zip --skip-signing
+```
+
+* **The policy is this repository's**, unless you mount your own folder with `-v /path/to/policy:/policy:ro`. A policy inside `/code` is never used.
+* **Scan a clean checkout**, without `.venv` or `node_modules`. A scanner that takes longer than 5 minutes is stopped, and that is a FAIL. The first scan also downloads Trivy's vulnerability database (150 MB, kept in `sentinel-cache`).
+* **Docker Desktop on Windows** shows every mounted file as executable, so `input_hash` differs from the one CI computes for the same code. Use `verify --target` in the same setup as the scan.
 
 ## Policy
 Everything is in `sentinel.yaml`; a misspelt key is an error.
@@ -102,7 +118,7 @@ A pull request can't weaken the gate by editing `sentinel.yaml` or the rules, wi
 ## 🚀 Technical Stack
 * **Orchestration:** GitHub Actions
 * **Application:** Python 3.12 CLI (Typer, Pydantic)
-* **Planned (not yet built):** FastAPI service, Docker packaging, Terraform / LocalStack environment
+* **Planned (not yet built):** FastAPI service, Terraform / LocalStack environment
 * **Security Tools:** Semgrep, Trivy, Syft, Checkov, Cosign
 
 Development: `pip install -e ".[dev]"`, then `ruff check . && mypy && pytest`. `tests/redteam/` tries to get a bad release past the real CLI.

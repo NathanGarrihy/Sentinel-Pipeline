@@ -1,0 +1,9 @@
+# Only what the image needs, so that nothing else in the folder can end up in it.
+*
+!src
+!pyproject.toml
+!requirements.txt
+!sentinel.yaml
+!.semgrep.yml
+!.trivy-secrets.yml
+**/__pycache__
