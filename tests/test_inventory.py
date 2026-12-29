@@ -411,6 +411,7 @@ libc = "0.2"
         ("npm/package.json", NPM % ', "evil": "1"', ["evil"]),
         ("npm/package.json", NPM % ', "lodash": "npm:evil@4"', ["evil"]),
         ("npm/package.json", NPM % ', "evil": "file:./evil.tgz"', ["evil"]),
+        ("npm/package.json", NPM % ', "evil": "file:evil.TGZ "', ["evil"]),
         ("npm/packages/a/package.json", '{"dependencies": {"ms": "2", "evil": "1"}}', ["evil"]),
         ("yarn/package.json", NPM % "", []),
         # The lock files below are up to date. Trivy leaves these packages out.
@@ -441,6 +442,11 @@ def test_a_lock_file_answers_only_for_what_trivy_saw_in_it(
         ("A.csproj", '<PackageReference Include="B"/><!-- <PackageReference Include="C"/> -->',
          ("b",)),
         ("A.csproj", '<![CDATA[<!--]]><PackageReference Include="B"/>', ("b",)),
+        ("A.csproj", '<?a <!-- ?><PackageReference Include="B"/>', ("b",)),
+        ("A.csproj", '<!DOCTYPE a [<!ENTITY b "<!--">]><PackageReference Include="B"/>', ("b",)),
+        ("A.csproj", '<?xml version="1.0"?><PackageReference Include="B"/>'
+         '<!-- <PackageReference Include="C"/> -->', ("b",)),
+        ("A.csproj", '<!-- <PackageReference Include="C"/> -->', ()),
         ("A.csproj", '<PackageReference Update="B" NotInclude="C"/>', ()),
         ("composer.json", '{"require": {"php": "8", "A/b": "1", "psr/log-implementation": "1"}}',
          ("a/b",)),

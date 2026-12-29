@@ -252,7 +252,7 @@ def _cargo(data: dict[str, Any]) -> _Declared:
 
 
 # Folders of the project itself. An archive (file:x.tgz) is not one.
-_LOCAL = re.compile(r"(file|link|portal|workspace):(?!.*\.(tgz|tar|gz)\Z)")
+_LOCAL = re.compile(r"(file|link|portal|workspace):(?!.*\.(tgz|tar|gz)\s*\Z)", re.I | re.S)
 
 
 def _package_json(text: str) -> _Declared:
@@ -284,7 +284,9 @@ _PACKAGE_REFERENCE = re.compile(
 
 
 def _dotnet_project(text: str) -> _Declared:
-    if "<![CDATA[" not in text:
+    declares = "<PackageReference" in text
+    # Other markup may hold a "<!--" that starts no comment, and would hide what follows it
+    if not re.search(r"<[?!](?!--|xml\s)", text):
         text = re.sub(r"<!--(?:.*?-->|.*\Z)", "", text, flags=re.DOTALL)
     names: list[str] = []
     for tag in _PACKAGE_REFERENCE.finditer(text):
@@ -292,7 +294,7 @@ def _dotnet_project(text: str) -> _Declared:
             names += [name.strip() for name in include[2].split(";")]
     # "$(Name)" is a variable
     known = [name for name in names if name and "$(" not in name]
-    return _Declared("<PackageReference" in text, names=known)
+    return _Declared(declares, names=known)
 
 
 def _mentions(pattern: str) -> _Check:
