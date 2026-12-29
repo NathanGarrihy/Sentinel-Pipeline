@@ -104,12 +104,27 @@ Everything is in `sentinel.yaml`; a misspelt key is an error.
 
 A pull request can't weaken the gate by editing `sentinel.yaml` or the rules, with ignore files (`.semgrepignore`, `.trivyignore`, `trivy.yaml`, `.checkov.yaml`) or with `nosemgrep` comments. A policy change takes effect once it is merged.
 
+### Which lock files count
+A file that declares dependencies needs one of these beside it, read by Trivy. Where it says "or above", one in a folder further up will do.
+
+| Project | Declared in | Answered for by |
+| :--- | :--- | :--- |
+| Python | `pyproject.toml`, `setup.py`, `setup.cfg`, `Pipfile`, `requirements*.txt` or `.in` | `uv.lock` (or above), `poetry.lock`, `Pipfile.lock`, `pylock.toml`, or `requirements.txt` with every line pinned |
+| npm | `package.json` | the lock file of npm, Yarn, pnpm or Bun (or above) |
+| Java, Scala | `pom.xml`, `build.gradle(.kts)`, `build.sbt` | itself, `gradle.lockfile`, `build.sbt.lock` (or above) |
+| .NET | `*.csproj`, `*.fsproj`, `*.vbproj`, `packages.config` | `packages.lock.json` (set `RestorePackagesWithLockFile`); `packages.config` itself |
+| Go, Rust | `go.mod`, `Cargo.toml` | itself, `Cargo.lock` (or above) |
+| PHP, Ruby | `composer.json`, `Gemfile`, `gems.rb`, `*.gemspec` | `composer.lock`, `Gemfile.lock` (Trivy doesn't read `gems.locked`) |
+| Dart, Elixir | `pubspec.yaml`, `mix.exs` | `pubspec.lock`, `mix.lock` (or above) |
+| Swift, CocoaPods, Conan | `Package.swift`, `Podfile`, `conanfile.txt` or `.py` | `Package.resolved`, `Podfile.lock`, `conan.lock` |
+| conda | `environment.yml` | nothing: Trivy lists the packages but has no vulnerability data for them |
+
 ### What it does not prove
 * **A pull request can edit the workflow file itself.** Nothing inside the repository can stop that. `.github/CODEOWNERS` names who must review, but it only blocks a merge if a ruleset on `main` requires a pull request and review from code owners. Anyone who can bypass that ruleset can bypass the gate. An organisation can also run the workflow from an organisation ruleset.
 * **A signature says who made the bundle, not that the scan was good.** If the runner or a scanner is compromised, the evidence is too. `verify` can't recompute the exit codes, the time, or (without `--target`) the hash of what was scanned.
 * **An unsigned bundle proves nothing about its origin.** Pull request bundles are unsigned, because code from a branch must not run beside a signing token. Bundles from `main` are signed keyless; verify those with `--issuer https://token.actions.githubusercontent.com` and `--identity https://github.com/<owner>/<repo>/.github/workflows/evidence.yml@refs/heads/main`.
 * **PASS means the scanners found nothing over the threshold.** They miss things, and the rules in `.semgrep.yml` are a small Python set. Code that semgrep can't parse is noted in the record, not blocked.
-* **Unread dependencies are only noticed for Python, npm, Maven, Gradle, Go and Rust**, only in a folder (not an image), and only if the policy runs an `sca` scanner. Development-only dependencies (`devDependencies`, `dependency-groups`) are not checked. A lock file that no longer matches the project is not detected, and `node_modules` and `.venv` are not searched.
+* **Unread dependencies are only noticed for the kinds of project in the [table below](#which-lock-files-count)**, only in a folder (not an image), and only if the policy runs an `sca` scanner. Development-only dependencies (`devDependencies`, `dependency-groups`, `require-dev`) are not checked. A lock file that no longer matches the project is not detected, and `node_modules`, `.venv` and a `vendor` folder filled by Composer are not searched.
 * **Bundles from an older format** need the Sentinel version that wrote them; `verify` says so.
 * **An accepted code finding covers its rule in the whole file.** A second `eval` in the same file is accepted too.
 * **`author` in a VEX file is only text.** What makes it count is that the file is in the policy folder, which only reviewed changes reach. The statement's product is not checked against yours, only the vulnerable package is.
