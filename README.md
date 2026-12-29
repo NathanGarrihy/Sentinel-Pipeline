@@ -69,6 +69,8 @@ Before a deploy, also use `--target`, or a genuine bundle about other code would
 
 Write the bundle outside the scanned folder (`-o`) if you want to use `--target` afterwards, or the bundle itself changes the folder's hash.
 
+For people, `sentinel report evidence.zip -o report.md` writes the same as a readable report: the verdict, each decision with its reason, what blocked, and who accepted what until when. It doesn't check the signature. The workflows show it on the summary page of each run.
+
 ### With Docker
 The image holds Sentinel, the four scanners and cosign, in the versions CI uses. It is not published; build it yourself (linux/amd64):
 

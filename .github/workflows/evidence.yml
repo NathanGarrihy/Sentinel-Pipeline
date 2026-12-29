@@ -63,6 +63,12 @@ jobs:
           retention-days: 90
           if-no-files-found: warn
 
+      # For people. It decides nothing, so a problem here must not change the outcome.
+      - name: Show the report
+        if: always()
+        continue-on-error: true
+        run: sentinel report "$RUNNER_TEMP/evidence.zip" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Enforce policy gate
         if: always() && (steps.sentinel.outcome != 'success' || steps.verify.outcome != 'success')
         run: |
