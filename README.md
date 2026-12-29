@@ -26,7 +26,7 @@ flowchart LR
 * **Decisions come from findings.** The exit code only says whether the scanner ran. A scanner that crashed, timed out or printed something unexpected is a FAIL.
 * **"Nothing found" is not "nothing checked".** Sentinel makes its own list of the files that declare dependencies. If no scanner read one of them, for example a `pyproject.toml` without a lock file, that is a FAIL. So is a code scanner that read no file at all, although there is source code. If it read some, code in a language that no rule covers is only noted in the record.
 * **Risks can be accepted, but not silently.** An entry in `sentinel.yaml` names one finding, one package or file, a reason, an approver and an expiry date. An [OpenVEX](https://openvex.dev) statement by a trusted author works too. Both give `WARNING_ACCEPTED`, and the record says who accepted what, and why.
-* **Each Policy Decision Record (PDR)** holds hashes of what was scanned, of the policy and of the raw report, the command that ran, the findings that count, and the reason in one sentence.
+* **Each Policy Decision Record (PDR)** holds hashes of what was scanned, of the policy and of the raw report, the command that ran, the date of the vulnerability data, the findings that count, and the reason in one sentence.
 * **The bundle can be re-judged.** `sentinel verify` recomputes every hash, repeats every decision from the raw reports and the policy inside the bundle, and checks the signature.
 
 ## Try it in two minutes
@@ -93,6 +93,7 @@ Everything is in `sentinel.yaml`; a misspelt key is an error.
 | `scanners[].required` | `false` makes a scanner advisory: its FAIL is recorded, but doesn't block |
 | `policy.fail_on` | Lowest severity that blocks, per scanner type. Default `high`. Unknown severity always blocks |
 | `policy.accepted_risks` | See above. All five fields are mandatory |
+| `policy.max_database_age_days` | Blocks if Trivy's vulnerability data is older than this many days, or of unknown age (`stale-vulnerability-data`). Not set: the date is only noted in the record |
 | `policy.vex.files`, `trusted_authors` | OpenVEX 0.2.0 documents, and whose statements count. Only `not_affected`, with a justification, for the exact package version |
 | `policy.vex.require_proof` | Also demand the evidence file that the statement names by hash (`proveit:evidence-sha256=…`, `proveit:approved-by=…`). It goes into the bundle |
 

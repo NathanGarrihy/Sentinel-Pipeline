@@ -45,6 +45,7 @@ The `evidence.zip` must follow this structure:
 ├── raw/                           # Raw tool outputs (The "Evidence")
 │   ├── inventory.json             # What there was to check, listed by Sentinel, not by a scanner
 │   ├── semgrep-output.json
+│   ├── trivy-database.json        # How old its vulnerability data was (only scanners that have any)
 │   └── semgrep-stderr.txt
 └── policy/                        # The policy files that judged
     ├── sentinel.yaml
