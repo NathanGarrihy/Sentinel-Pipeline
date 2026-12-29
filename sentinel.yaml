@@ -1,6 +1,6 @@
 sentinel:
   version: "0.1.0"
-  policy_version: "0.2.0"
+  policy_version: "0.3.0"
 
   # Scanners run in a temporary folder that holds only this file and the files it names.
   # The options that switch off ignore files and "nosemgrep" comments stop the scanned code
@@ -45,7 +45,7 @@ sentinel:
       iac: high
 
     # Block if trivy's vulnerability data is older than this, or of unknown age.
-    # max_database_age_days: 7
+    max_database_age_days: 7
 
     # Accept one finding in one place, until a date. All five fields are needed.
     # accepted_risks:

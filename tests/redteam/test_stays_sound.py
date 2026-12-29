@@ -23,6 +23,15 @@ def test_shipped_policy_passes_a_clean_project(gate: Gate) -> None:
     assert outcome.exit_code == 0, outcome.output[-600:]
 
 
+def test_shipped_policy_blocks_old_vulnerability_data(gate: Gate) -> None:
+    gate.use_repo_policy()
+    (gate.tools / "trivy.version").write_text(
+        '{"VulnerabilityDB": {"UpdatedAt": "2026-01-01T00:00:00Z"}}'
+    )
+    outcome = gate.scan()
+    assert outcome.blocked and "stale-vulnerability-data" in outcome.output
+
+
 @pytest.mark.parametrize(
     ("tool", "code"),
     [("semgrep", 2), ("semgrep", 7), ("trivy", 1), ("trivy", 137), ("checkov", 2), ("syft", 1)],

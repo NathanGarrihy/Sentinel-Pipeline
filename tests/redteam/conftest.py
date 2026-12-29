@@ -12,6 +12,7 @@ import subprocess
 import sys
 import zipfile
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -231,4 +232,7 @@ def gate(tmp_path: Path) -> Gate:
     for name in COMMANDS:
         built.tool(name)
     built.tool("cosign")
+    # Fresh data, or this repository's own policy would block everything for that reason alone.
+    fresh = {"Version": "0.69.3", "VulnerabilityDB": {"UpdatedAt": datetime.now(UTC).isoformat()}}
+    (tools / "trivy.version").write_text(json.dumps(fresh))
     return built
