@@ -53,6 +53,8 @@ To accept the finding, add this at the end of `sentinel.yaml` (in line with `fai
 
 Dependencies that no scanner read are a finding too, called `unscanned-dependencies`, with the file's path as its `package`. Fix it with a lock file, or by pinning every line of `requirements.txt` with `==`. If neither is possible yet, accept it in the same way.
 
+`unscanned-folder` means that Trivy never enters that folder: it skips `dev`, `proc` and `sys` at the top of whatever it scans, and says nothing about it. A leaked key in there would go unseen. Rename the folder, or accept the finding with the folder's name as its `package`.
+
 `unscanned-source` means that the code scanner read nothing. Either no rule covers your language: add rules, or accept it with `package: .`. Or semgrep left the choice of files to git: put `--no-git-ignore` in its command.
 
 To see a signature checked without a CI identity, use a key pair:
@@ -103,7 +105,7 @@ Everything is in `sentinel.yaml`; a misspelt key is an error.
 
 | Setting | Meaning |
 | :--- | :--- |
-| `scanners[].required` | `false` makes a scanner advisory: its FAIL is recorded, but doesn't block |
+| `scanners[].required` | `false` makes a scanner advisory: its FAIL is recorded, but doesn't block. At least one must be required |
 | `scanners[].timeout_seconds` | The scanner is stopped after this long, and that is a FAIL. Default 300. Trivy has a limit of its own, also 5 minutes: to give it longer, add `--timeout 15m` to its command too |
 | `policy.fail_on` | Lowest severity that blocks, per scanner type. Default `high`. Unknown severity always blocks |
 | `policy.accepted_risks` | See above. All five fields are mandatory |
@@ -118,6 +120,8 @@ Everything is in `sentinel.yaml`; a misspelt key is an error.
 | **Base branch** | Trusted | Supplies Sentinel, the policy, the rules and the scanner versions (`--policy-from`). |
 | **CI Runner** | Trusted for one job | Runs the scan. Only the job on `main` can sign. |
 | **Evidence bundle** | Checked, not trusted | `sentinel verify` before relying on it. |
+
+Scanners also take settings from environment variables. Those are not passed on (`TRIVY_SEVERITY` and the like; Sentinel prints which ones), because the record would not show them. Put them in the scanner's command. Variables that only say where to download from, or who is asking, still work.
 
 A pull request can't weaken the gate by editing `sentinel.yaml` or the rules, with ignore files (`.semgrepignore`, `.trivyignore`, `trivy.yaml`, `.checkov.yaml`) or with `nosemgrep` comments. A policy change takes effect once it is merged.
 
@@ -134,6 +138,7 @@ A file that declares dependencies needs one of these beside it, read by Trivy. W
 | PHP, Ruby | `composer.json`, `Gemfile`, `gems.rb`, `*.gemspec` | `composer.lock`, `Gemfile.lock` (Trivy doesn't read `gems.locked`) |
 | Dart, Elixir | `pubspec.yaml`, `mix.exs` | `pubspec.lock`, `mix.lock` (or above) |
 | Swift, CocoaPods, Conan | `Package.swift`, `Podfile`, `conanfile.txt` or `.py` | `Package.resolved`, `Podfile.lock`, `conan.lock` |
+| Committed packages | `*.jar`, `*.war`, `*.ear`, `*.aar`, `*.whl`, `*.egg`, `*.nupkg`, `*.gem` | nothing: Trivy doesn't open them. The Gradle and Maven wrappers, in their usual place, don't count |
 | conda | `environment.yml` | nothing: Trivy lists the packages but has no vulnerability data for them |
 
 ### What it does not prove
@@ -146,6 +151,7 @@ A file that declares dependencies needs one of these beside it, read by Trivy. W
 * **An accepted code finding covers its rule in the whole file.** A second `eval` in the same file is accepted too.
 * **`author` in a VEX file is only text.** What makes it count is that the file is in the policy folder, which only reviewed changes reach. The statement's product is not checked against yours, only the vulnerable package is.
 * **For an image given by tag, `input_hash` covers the name, not the content.** The record says so (`reference-only`). Scan by digest to pin the content.
+* **Trivy looks for secrets in most files, not all.** It leaves out `node_modules`, lock files, `go.mod`, `go.sum`, and pictures, PDFs and archives, by their extension. Semgrep's rules look at Python only.
 * **`#checkov:skip` comments** are listed in the record, not blocked.
 * **Rules fetched from a registry** (`--config p/python`) are not in the policy hash. Use rule files.
 

@@ -22,7 +22,7 @@ Before finishing a change: `ruff check . && mypy && pytest`
 * **No Raw Subprocesses:** All external tool execution MUST occur via the `sentinel.core.executor` module.
 * **Interface:** The executor must implement a Protocol (Interface) to allow mocking.
 * **Result Object:** Every execution returns a strict `ExecutionResult` containing the `stdout`, `stderr`, `exit_code`, and a **SHA256 hash** of the output, byte for byte. A missing tool or a timeout is a result too (exit code 127 / 124), never an exception.
-* **Clean working folder:** Scanners run in a temporary folder that holds only the policy files, never in the scanned folder. Scanners read settings from their working folder.
+* **Clean working folder:** Scanners run in a temporary folder that holds only the policy files, never in the scanned folder. Scanners read settings from their working folder, and from environment variables, which are therefore filtered (`scanner_environment`).
 
 ### Rule B: The "Policy Decision Record" (PDR)
 Sentinel does not just "scan." It generates PDRs.
@@ -31,7 +31,7 @@ Sentinel does not just "scan." It generates PDRs.
 * Accepted findings give WARNING_ACCEPTED, never PASS, and the record names who accepted each one and why.
 * `judge()` in `core/pdr_factory.py` is a pure function: `sentinel verify` runs it again on the bundle. Anything a decision depends on must therefore be in the bundle.
 * **Fail closed:** output that is not clearly a complete, clean report is a FAIL. Unknown severity counts as over the threshold.
-* **Nothing checked is not a pass:** dependencies that no scanner read are a finding (`unscanned-dependencies`), and so is source code of which a code scanner read no file at all (`unscanned-source`); other gaps are notes.
+* **Nothing checked is not a pass:** dependencies that no scanner read are a finding (`unscanned-dependencies`), and so are a folder that Trivy never enters (`unscanned-folder`) and source code of which a code scanner read no file at all (`unscanned-source`); other gaps are notes.
 
 ### Rule C: Evidence Bundle Structure
 The `evidence.zip` must follow this structure:
