@@ -56,7 +56,7 @@ class TestRunScan:
     def _make_mock_executor(self, results: list[ExecutionResult]) -> MagicMock:
         executor = MagicMock()
         queue = iter(results)
-        executor.execute.side_effect = lambda command: (
+        executor.execute.side_effect = lambda command, timeout=None: (
             _make_result() if "version" in command else next(queue)
         )
         return executor
@@ -160,6 +160,17 @@ class TestRunScan:
         ]
         assert result.database == b"age"
         assert result.result.stdout == "report"
+
+    def test_each_scanner_gets_its_own_time_limit(self) -> None:
+        config = _make_config([
+            ScannerConfig(name="semgrep", command=["semgrep", "{target}"], type=ScannerType.SAST,
+                          timeout_seconds=900),
+            ScannerConfig(name="syft", command=["syft", "{target}"], type=ScannerType.SBOM),
+        ])
+        executor = self._make_mock_executor([_make_result(), _make_result()])
+        run_scan(config, "app", executor)
+        limits = [call.kwargs["timeout"] for call in executor.execute.call_args_list]
+        assert limits == [900, 300]
 
     def test_other_scanners_have_no_database(self) -> None:
         config = _make_config([

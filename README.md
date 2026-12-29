@@ -82,7 +82,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
 ```
 
 * **The policy is this repository's**, unless you mount your own folder with `-v /path/to/policy:/policy:ro`. A policy inside `/code` is never used.
-* **Scan a clean checkout**, without `.venv` or `node_modules`. A scanner that takes longer than 5 minutes is stopped, and that is a FAIL. The first scan also downloads Trivy's vulnerability database (150 MB, kept in `sentinel-cache`).
+* **Scan a clean checkout**, without `.venv` or `node_modules`. A scanner that takes longer than its `timeout_seconds` (5 minutes unless set) is stopped, and that is a FAIL. The first scan also downloads Trivy's vulnerability database (150 MB, kept in `sentinel-cache`).
 * **Docker Desktop on Windows** shows every mounted file as executable, so `input_hash` differs from the one CI computes for the same code. Use `verify --target` in the same setup as the scan.
 
 ## Policy
@@ -91,6 +91,7 @@ Everything is in `sentinel.yaml`; a misspelt key is an error.
 | Setting | Meaning |
 | :--- | :--- |
 | `scanners[].required` | `false` makes a scanner advisory: its FAIL is recorded, but doesn't block |
+| `scanners[].timeout_seconds` | The scanner is stopped after this long, and that is a FAIL. Default 300. Trivy has a limit of its own, also 5 minutes: to give it longer, add `--timeout 15m` to its command too |
 | `policy.fail_on` | Lowest severity that blocks, per scanner type. Default `high`. Unknown severity always blocks |
 | `policy.accepted_risks` | See above. All five fields are mandatory |
 | `policy.max_database_age_days` | Blocks if Trivy's vulnerability data is older than this many days, or of unknown age (`stale-vulnerability-data`). Not set: the date is only noted in the record |

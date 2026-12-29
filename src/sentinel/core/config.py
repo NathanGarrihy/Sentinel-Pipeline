@@ -51,12 +51,14 @@ class ScannerConfig(StrictModel):
         type: What kind of scan this performs (sast, sca, iac, sbom).
         required: If True, pre-flight fails when this tool is missing and a FAIL blocks the
             release. If False the scanner is advisory: its FAIL is recorded but does not block.
+        timeout_seconds: The scanner is killed after this long, and that is a FAIL.
     """
 
     name: Annotated[str, Field(pattern=r"\A[a-z0-9][a-z0-9_-]{0,63}\z")]
     command: list[str]
     type: ScannerType
     required: bool = True
+    timeout_seconds: Annotated[int, Field(strict=True, ge=1, le=86_400)] = 300
 
     @field_validator("command")
     @classmethod

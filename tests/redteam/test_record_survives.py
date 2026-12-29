@@ -124,3 +124,15 @@ def test_verify_env_does_not_print_a_pass_it_did_not_earn(gate: Gate) -> None:
     gate.script("echo", "#!/bin/sh\nexit 1\n")
     done = gate.run("verify-env")
     assert done.returncode != 0 or '"PASS"' not in done.stdout
+
+
+def test_a_scanner_that_never_ends_is_a_recorded_fail(gate: Gate) -> None:
+    config = gate.configure("semgrep")
+    config["scanners"][0]["timeout_seconds"] = 1
+    gate.write_config()
+    gate.script("semgrep", "#!/bin/sh\nsleep 50\n")
+    outcome = gate.scan()
+    assert outcome.blocked and not outcome.crashed
+    (record,) = outcome.pdrs().values()
+    assert record["exit_code"] == 124
+    assert "killed after 1 seconds" in record["reason"]

@@ -80,7 +80,9 @@ def run_scan(
     for scanner in config.scanners:
         command = inject_target(scanner.command, target)
 
-        execution_result = _refuse(scanner.name, target) or executor.execute(command)
+        execution_result = _refuse(scanner.name, target) or executor.execute(
+            command, timeout=scanner.timeout_seconds
+        )
 
         database = None
         if has_database(scanner.name):
