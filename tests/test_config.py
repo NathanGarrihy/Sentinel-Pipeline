@@ -110,6 +110,7 @@ sentinel:
   version: "1.0"
   policy_version: "0.1.0"
   scanners:
+    - {name: semgrep, command: ["semgrep"], type: sast}
     - name: checkov
       command: ["checkov", "-d", "."]
       type: iac
@@ -119,4 +120,4 @@ sentinel:
 """
         path = _minimal_yaml(tmp_path, content)
         cfg = load_policy(path).config
-        assert cfg.scanners[0].required is False
+        assert [s.required for s in cfg.scanners] == [True, False]

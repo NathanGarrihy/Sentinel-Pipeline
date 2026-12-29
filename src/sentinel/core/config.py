@@ -192,6 +192,15 @@ class SentinelConfig(StrictModel):
 
     @field_validator("scanners")
     @classmethod
+    def one_must_be_able_to_block(cls, v: list[ScannerConfig]) -> list[ScannerConfig]:
+        """With only advisory scanners the gate would say PASS to everything."""
+        if v and not any(scanner.required for scanner in v):
+            msg = "At least one scanner must be required, or nothing can ever block"
+            raise ValueError(msg)
+        return v
+
+    @field_validator("scanners")
+    @classmethod
     def names_must_be_unique(cls, v: list[ScannerConfig]) -> list[ScannerConfig]:
         """Two scanners with one name would overwrite each other's evidence."""
         names = [scanner.name for scanner in v]

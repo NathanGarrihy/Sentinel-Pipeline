@@ -49,6 +49,7 @@ class TestPreflightCheck:
     def test_warns_when_optional_scanner_missing(self) -> None:
         config = _make_config(
             scanners=[
+                ScannerConfig(name="echo", command=["echo"], type=ScannerType.SAST),
                 ScannerConfig(
                     name="fake",
                     command=["__sentinel_nonexistent_tool__"],

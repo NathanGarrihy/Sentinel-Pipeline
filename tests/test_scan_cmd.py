@@ -12,10 +12,9 @@ sentinel:
   version: "0.1.0"
   policy_version: "0.1.0"
   scanners:
-    - name: echo
-      command: ["echo", "{target}"]
-      type: sast
-      required: false
+    - name: syft
+      command: ["python", "-c", "print('{\\"artifacts\\": []}')", "{target}"]
+      type: sbom
   signing:
     tool: python
 """
@@ -70,7 +69,7 @@ class TestScanCommand:
 
     def test_summary_table_contains_scanner_name(self, config_file) -> None:
         result = runner.invoke(app, ["--skip-preflight", "scan", "--skip-signing", "."])
-        assert "echo" in result.output
+        assert "syft" in result.output
 
     def test_missing_target_argument_exits_nonzero(self, config_file) -> None:
         result = runner.invoke(app, ["--skip-preflight", "scan"])
