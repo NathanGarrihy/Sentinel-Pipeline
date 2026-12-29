@@ -125,6 +125,15 @@ def test_gate_step_fails_on_anything_but_success() -> None:
                 assert "!= 'success'" in condition
 
 
+def test_the_signed_bundle_is_checked_against_the_code_and_the_clock() -> None:
+    """Otherwise a genuine bundle would do that is about other code, or that is old."""
+    commands = [runs(s) for _, job, _ in jobs() for s in job["steps"]]
+    verifying = [c for c in commands if re.search(r"\bsentinel\b.*\bverify\b", c)]
+    assert verifying
+    for command in verifying:
+        assert "--target" in command and "--max-age" in command
+
+
 UNTRUSTED = re.compile(
     r"\$\{\{[^}]*(github\.head_ref|head\.ref|head\.label|\.title|\.body|\.message|\.name|\.email)"
 )

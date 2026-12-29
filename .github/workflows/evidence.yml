@@ -41,8 +41,9 @@ jobs:
         continue-on-error: true
         run: sentinel scan . --output "$RUNNER_TEMP/evidence.zip"
 
-      # Exits non-zero unless the bundle is intact, signed by this workflow on main,
-      # and the gate let the release through. A deploy job should run the same command.
+      # Exits non-zero unless the bundle is intact, about this code, signed by this workflow on
+      # main, no more than a day old, and the gate let the release through. A deploy job should
+      # run the same command on the code it is about to deploy.
       - name: Verify the bundle
         id: verify
         continue-on-error: true
@@ -50,7 +51,8 @@ jobs:
           IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/evidence.yml@refs/heads/main
         run: |
           sentinel verify "$RUNNER_TEMP/evidence.zip" \
-            --identity "$IDENTITY" --issuer https://token.actions.githubusercontent.com
+            --identity "$IDENTITY" --issuer https://token.actions.githubusercontent.com \
+            --target . --max-age 1
 
       - name: Upload evidence bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
