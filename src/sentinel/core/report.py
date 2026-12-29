@@ -6,6 +6,7 @@ and @names mean nothing.
 """
 
 import re
+import shlex
 from collections.abc import Iterable
 from datetime import UTC, datetime
 
@@ -59,7 +60,7 @@ def _record(pdr: PolicyDecisionRecord, required: bool) -> list[str]:
     if pdr.database_date:
         lines.append(f"- Vulnerability data of: {_time(pdr.database_date)}")
     lines += [
-        f"- Command: {_code(' '.join(pdr.command))}, exit code {pdr.exit_code}",
+        f"- Command: {_code(shlex.join(pdr.command))}, exit code {pdr.exit_code}",
         f"- Raw report: {_code(pdr.evidence_path)}, SHA-256 {_code(pdr.evidence_sha256)}",
     ]
     lines += _section("Blocking", map(_finding, pdr.over_threshold))

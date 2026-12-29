@@ -78,6 +78,13 @@ def test_says_who_accepted_what(gate: Gate) -> None:
     assert "not proof" in shown
 
 
+def test_the_command_can_be_told_apart_from_another(gate: Gate) -> None:
+    config = gate.configure("trivy")
+    config["scanners"][0]["command"].append("two words")
+    gate.write_config()
+    assert "'two words'" in report(gate, gate.scan())
+
+
 def test_advisory_scanner_is_called_advisory(gate: Gate) -> None:
     config = gate.configure("trivy", "semgrep")
     config["scanners"][1]["required"] = False

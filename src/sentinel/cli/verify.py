@@ -64,6 +64,7 @@ def verify(
         typer.Option(
             "--max-age",
             min=1,
+            max=36_500,
             metavar="DAYS",
             help="For a deploy: also refuse a bundle that was decided longer ago than this, or "
             "that rests on an acceptance that has expired since.",

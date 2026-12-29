@@ -331,3 +331,4 @@ def test_max_age_does_not_hide_that_nobody_checked_the_signature(signed: Gate) -
     bundle = str(signed.root / "evidence.zip")
     assert signed.run("verify", bundle, "--max-age", "1").returncode == 3
     assert signed.run("verify", bundle, "--max-age", "0").returncode == 2  # not a number of days
+    assert signed.run("verify", bundle, "--max-age", "9" * 30).returncode == 2
