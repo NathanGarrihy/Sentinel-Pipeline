@@ -108,6 +108,28 @@ def test_downloaded_tools_are_checked_before_use() -> None:
             )
 
 
+def test_packages_are_checked_before_use() -> None:
+    """One new version of any of 160 packages would otherwise run beside the signing token.
+
+    Building a package from source counts too: pip fetches the build tools by itself.
+    """
+    # Not yet the job for pull requests: it takes the lists from main, where they must be first.
+    signs = [j for j in scan_jobs() if not on_pull_request(j[2])]
+    steps = [(name, step) for name, job, _ in signs for step in job["steps"]]
+    steps += [(p.parent.name, step) for p in ACTIONS for step in load(p)["runs"]["steps"]]
+    installs = [
+        (name, line)
+        for name, step in steps
+        for line in runs(step).splitlines()
+        if re.search(r"\bpip\"? install\b", line)
+    ]
+    assert len(installs) == 4
+    for name, line in installs:
+        hashed = "--require-hashes" in line
+        own = "--no-deps" in line and "--no-build-isolation" in line
+        assert hashed or own, f"{name}: {line}"
+
+
 def test_actions_are_pinned_to_a_commit() -> None:
     for name, step in all_steps():
         uses = step.get("uses", "")

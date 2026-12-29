@@ -3,7 +3,8 @@ description: Installs the pinned security tools that sentinel.yaml runs, and cos
 
 # Versions are pinned, and every download is compared with a checksum taken from the
 # project's own release page. Update them deliberately via a separate PR so version bumps
-# are visible in the audit trail.
+# are visible in the audit trail. semgrep.txt and checkov.txt hold the versions and checksums of
+# those two and of all the packages they need.
 
 runs:
   using: composite
@@ -14,9 +15,11 @@ runs:
       shell: bash
       run: |
         python -m venv "$RUNNER_TEMP/semgrep-env"
-        "$RUNNER_TEMP/semgrep-env/bin/pip" install semgrep==1.157.0
+        "$RUNNER_TEMP/semgrep-env/bin/pip" install --require-hashes --only-binary :all: \
+          -r "$GITHUB_ACTION_PATH/semgrep.txt"
         python -m venv "$RUNNER_TEMP/checkov-env"
-        "$RUNNER_TEMP/checkov-env/bin/pip" install checkov==3.2.513
+        "$RUNNER_TEMP/checkov-env/bin/pip" install --require-hashes --only-binary :all: \
+          -r "$GITHUB_ACTION_PATH/checkov.txt"
         echo "$RUNNER_TEMP/semgrep-env/bin" >> "$GITHUB_PATH"
         echo "$RUNNER_TEMP/checkov-env/bin" >> "$GITHUB_PATH"
 

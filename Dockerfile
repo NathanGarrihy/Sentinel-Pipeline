@@ -10,10 +10,14 @@ FROM python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6
 
 # Each Python tool gets its own venv, because their dependencies contradict each other.
 FROM base AS semgrep
-RUN python -m venv /opt/semgrep && /opt/semgrep/bin/pip install --no-cache-dir semgrep==1.157.0
+COPY .github/actions/install-scanners/semgrep.txt /tmp/
+RUN python -m venv /opt/semgrep \
+    && /opt/semgrep/bin/pip install --no-cache-dir --require-hashes --only-binary :all: -r /tmp/semgrep.txt
 
 FROM base AS checkov
-RUN python -m venv /opt/checkov && /opt/checkov/bin/pip install --no-cache-dir checkov==3.2.513
+COPY .github/actions/install-scanners/checkov.txt /tmp/
+RUN python -m venv /opt/checkov \
+    && /opt/checkov/bin/pip install --no-cache-dir --require-hashes --only-binary :all: -r /tmp/checkov.txt
 
 FROM base AS downloads
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
@@ -38,10 +42,11 @@ FROM base AS sentinel
 RUN python -m venv /opt/sentinel
 WORKDIR /build
 COPY requirements.txt .
-RUN /opt/sentinel/bin/pip install --no-cache-dir --require-hashes -r requirements.txt
+COPY .github/build-tools/requirements.txt build-tools.txt
+RUN /opt/sentinel/bin/pip install --no-cache-dir --require-hashes -r requirements.txt -r build-tools.txt
 COPY pyproject.toml .
 COPY src src
-RUN /opt/sentinel/bin/pip install --no-cache-dir --no-deps .
+RUN /opt/sentinel/bin/pip install --no-cache-dir --no-deps --no-build-isolation .
 
 FROM base
 # There is no git here on purpose: a repository's own settings can make git run commands, and

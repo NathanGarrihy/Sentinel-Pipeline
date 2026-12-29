@@ -11,15 +11,18 @@ CI = (REPO / ".github/actions/install-scanners/action.yml").read_text(encoding="
 
 
 def _one(pattern: str, text: str) -> str:
-    found = re.findall(pattern, text)
+    found = re.findall(pattern, text, re.MULTILINE)
     assert len(found) == 1, f"{pattern}: {found}"
     return str(found[0])
 
 
 def test_python_tools_have_the_versions_of_ci() -> None:
+    """Both install from the same list, which has a checksum for every package."""
     for tool in ("semgrep", "checkov"):
-        pin = rf"\b{tool}==(\S+)"
-        assert _one(pin, DOCKERFILE) == _one(pin, CI)
+        assert f"install-scanners/{tool}.txt" in DOCKERFILE
+        assert f"$GITHUB_ACTION_PATH/{tool}.txt" in CI
+        locked = (REPO / f".github/actions/install-scanners/{tool}.txt").read_text("utf-8")
+        assert _one(rf"^{tool}==(\S+)", locked)
 
 
 def test_downloads_have_the_versions_and_checksums_of_ci() -> None:
@@ -34,6 +37,13 @@ def test_downloads_have_the_versions_and_checksums_of_ci() -> None:
 
 def test_every_download_is_checked() -> None:
     assert DOCKERFILE.count("curl -") == DOCKERFILE.count("| sha256sum --check") == 3
+
+
+def test_every_package_is_checked() -> None:
+    installs = re.findall(r"pip install .*", DOCKERFILE)
+    assert len(installs) == 4
+    for line in installs:
+        assert "--require-hashes" in line or "--no-deps --no-build-isolation" in line
 
 
 def test_base_image_is_pinned_and_the_user_is_not_root() -> None:
