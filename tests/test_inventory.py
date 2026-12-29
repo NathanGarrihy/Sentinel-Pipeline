@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from sentinel.core.inventory import take_inventory, unread_dependencies
+from sentinel.core.inventory import compare_dependencies, take_inventory
 from sentinel.core.parsers.trivy import TrivyParser
 from tests.helpers import make_inventory
 
@@ -219,6 +219,14 @@ def test_packages_that_composer_installed_are_not_declarations(tmp_path: Path) -
         ("environment.yml", "a " * 50_000),
         ("App.csproj", "<PackageReferenc" * 10_000),
         ("a.gemspec", "add_" * 25_000),
+        ("App.csproj", "<!--" * 50_000),
+        ("App.csproj", "<!---->" * 50_000),
+        ("App.csproj", '<PackageReference "' * 20_000),
+        ("App.csproj", "<PackageReference " + 'Include="' * 20_000),
+        ("App.csproj", "<PackageReference " + "Include= " * 20_000),
+        ("requirements.in", "a" + " " * 100_000 + "x"),
+        ("requirements.in", "a-" * 50_000 + "/"),
+        ("package.json", '{"dependencies": {"a": "file:' + ".tgz" * 50_000 + 'x"}}'),
     ],
     ids=lambda value: value[:12].strip() or "blank",
 )
@@ -325,16 +333,16 @@ def test_links_are_not_followed(tmp_path: Path) -> None:
 def test_which_lock_file_answers_for_what(
     declared: str, lock: str, kind: str, is_read: bool
 ) -> None:
-    unread, _ = unread_dependencies(make_inventory(pinned=(declared,)), {lock: kind})
-    assert unread == ([] if is_read else [declared])
+    found = compare_dependencies(make_inventory(pinned=(declared,)), {lock: kind}, {})
+    assert found.unread == ([] if is_read else [declared])
 
 
 def test_conda_packages_are_listed_by_trivy_but_never_looked_up(tmp_path: Path) -> None:
     """Trivy 0.69.3 finds 3 flaws in flask 1.0 and PyYAML 5.3.1 by pip, and none by conda."""
     _write(tmp_path, "environment.yml", "dependencies:\n  - pip:\n    - flask==1.0")
     inventory = take_inventory(str(tmp_path))
-    unread, _ = unread_dependencies(inventory, {"environment.yml": "conda-environment"})
-    assert unread == ["environment.yml"]
+    found = compare_dependencies(inventory, {"environment.yml": "conda-environment"}, {})
+    assert found.unread == ["environment.yml"]
 
 
 def test_lock_files_as_the_real_trivy_names_them() -> None:
@@ -357,11 +365,93 @@ def test_lock_files_as_the_real_trivy_names_them() -> None:
     # Read by trivy, but only in part, or a kind of lock file that it doesn't know
     unlocked += ["nuget-props/App.csproj", "ruby-gemsrb/gems.rb"]
     declared = (*locked, *unlocked, "nuget-config/packages.config")
-    unread, _ = unread_dependencies(make_inventory(pinned=declared), read)
-    assert sorted(unread) == sorted(unlocked)
+    found = compare_dependencies(make_inventory(pinned=declared), read, {})
+    assert sorted(found.unread) == sorted(unlocked)
 
 
 def test_a_partly_read_file_answers_for_nothing() -> None:
     inventory = make_inventory("requirements.txt", pinned=("pyproject.toml",))
-    unread, _ = unread_dependencies(inventory, {"requirements.txt": "pip"})
-    assert unread == ["pyproject.toml", "requirements.txt"]
+    found = compare_dependencies(inventory, {"requirements.txt": "pip"}, {})
+    assert found.unread == ["pyproject.toml", "requirements.txt"]
+
+
+UV = """
+[project]
+name = "root-app"
+dependencies = ["Typing_Extensions", "colorama; sys_platform=='win32'"%s]
+[project.optional-dependencies]
+extra = ["six"]
+all = ["root-app[extra]"]
+dev = ["not-in-the-lock-file"]
+"""
+NPM = """{
+  "dependencies": {"is-odd": "3.0.1", "alias": "npm:is-number@7.0.0", "loc": "file:./local"%s},
+  "optionalDependencies": {"fsevents": "2.3.3"},
+  "peerDependencies": {"not-in-every-lock-file": "1"}
+}"""
+CARGO = """
+[dependencies]
+cfg-if = "1"
+m = { path = "m" }
+renamed = { package = "itoa", version = "1" }
+[target.'cfg(windows)'.dependencies]
+libc = "0.2"
+"""
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "missing"),
+    [
+        ("uv/pyproject.toml", UV % ', "member-lib"', []),
+        ("uv/pyproject.toml", UV % ', "evil[x]>=1"', ["evil"]),
+        ("uv/pyproject.toml", "[tool.poetry.dependencies]\nsix = '*'\nevil = '*'", ["evil"]),
+        ("uv/Pipfile", "[packages]\nsix = '*'\nEvil = '*'", ["evil"]),
+        ("uv/requirements.in", "six>=1\n# old\nevil  # new\n./folder\n", ["evil"]),
+        ("npm/package.json", NPM % "", []),
+        ("npm/package.json", NPM % ', "evil": "1"', ["evil"]),
+        ("npm/package.json", NPM % ', "lodash": "npm:evil@4"', ["evil"]),
+        ("npm/package.json", NPM % ', "evil": "file:./evil.tgz"', ["evil"]),
+        ("npm/packages/a/package.json", '{"dependencies": {"ms": "2", "evil": "1"}}', ["evil"]),
+        ("yarn/package.json", NPM % "", []),
+        # The lock files below are up to date. Trivy leaves these packages out.
+        ("uvmember/m/pyproject.toml", '[project]\ndependencies = ["idna"]', ["idna"]),
+        ("poetry2/pyproject.toml", '[project.optional-dependencies]\nx = ["idna"]', ["idna"]),
+        ("pnpm/package.json", NPM % "", ["fsevents"]),
+        ("cargo/Cargo.toml", CARGO, ["itoa"]),
+    ],
+)
+def test_a_lock_file_answers_only_for_what_trivy_saw_in_it(
+    tmp_path: Path, name: str, text: str, missing: list[str]
+) -> None:
+    report = (Path(__file__).parent / "fixtures" / "trivy-lock-files.json").read_text("utf-8")
+    parsed = TrivyParser().parse(report, 0)
+    _write(tmp_path, name, text)
+    found = compare_dependencies(
+        take_inventory(str(tmp_path)), parsed.files_read or {}, parsed.packages
+    )
+    assert found.missing == ({name: missing} if missing else {})
+    assert found.unread == ([name] if missing else [])
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "names"),
+    [
+        ("A.csproj", """<PackageReference Condition="'$(X)' > '1'" Include='A.b' />""", ("a.b",)),
+        ("A.csproj", '<PackageReference\n  Version="1"\n  Include = "B;C ;$(D)"/>', ("b", "c")),
+        ("A.csproj", '<PackageReference Include="B"/><!-- <PackageReference Include="C"/> -->',
+         ("b",)),
+        ("A.csproj", '<![CDATA[<!--]]><PackageReference Include="B"/>', ("b",)),
+        ("A.csproj", '<PackageReference Update="B" NotInclude="C"/>', ()),
+        ("composer.json", '{"require": {"php": "8", "A/b": "1", "psr/log-implementation": "1"}}',
+         ("a/b",)),
+        ("requirements.in", "a[x] >=1\nb (>1)\nc @ https://x/c.whl\nhttps://x/d.whl\ne/f.whl",
+         ("a", "b", "c")),
+        ("setup.py", "install_requires=['a']", ()),
+    ],
+)
+def test_names_that_can_be_told(
+    tmp_path: Path, name: str, text: str, names: tuple[str, ...]
+) -> None:
+    _write(tmp_path, name, text)
+    (file,) = take_inventory(str(tmp_path)).dependency_files
+    assert file.names == names

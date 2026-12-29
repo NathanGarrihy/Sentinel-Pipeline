@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
 from sentinel.core.config import AcceptedRisk, ScannerType
-from sentinel.core.inventory import unchecked_sources, unread_dependencies
+from sentinel.core.inventory import compare_dependencies, unchecked_sources
 from sentinel.core.parsers.base import ParsedOutput, ScannerParser, clean
 from sentinel.core.parsers.checkov import CheckovParser
 from sentinel.core.parsers.semgrep import SemgrepParser
@@ -184,14 +184,20 @@ def _gaps(
     if inventory.kind != "folder":
         return [], ["the target is not a folder, so nobody looked for unread dependency files"]
 
-    unread, answered_for = unread_dependencies(inventory, read or {})
+    unread, answered_for, missing = compare_dependencies(inventory, read or {}, parsed.packages)
     notes = [f"dependency files read: {_listing(read, 10) if read else 'none'}"]
     if answered_for:
         notes.append(f"not read, a lock file answers for them: {_listing(answered_for, 10)}")
     if unread:
         notes.append(
             f"declared dependencies that were not, or not fully, read: {_listing(unread, 10)}. "
-            "Add a lock file, or pin every version"
+            "Add a lock file or pin every version, and don't commit packages themselves"
+        )
+    for path, packages in missing.items():
+        notes.append(
+            f"{path} declares packages that the scanner did not see in the lock file: "
+            f"{_listing(packages, 10)}. Update the lock file; if it is up to date, the scanner "
+            "left them out"
         )
     if inventory.skipped:
         notes.append(f"folders not searched for them: {_listing(inventory.skipped, 10)}")

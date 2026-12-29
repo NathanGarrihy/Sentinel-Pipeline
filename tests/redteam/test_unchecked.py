@@ -10,7 +10,11 @@ PYPROJECT = '[project]\nname = "a"\nversion = "1"\ndependencies = ["badlib"]\n'
 
 
 def trivy_read(*files: tuple[str, str]) -> dict:
-    results = [{"Target": path, "Class": "lang-pkgs", "Type": kind} for path, kind in files]
+    packages = [{"Name": "badlib", "Version": "2.0"}]
+    results = [
+        {"Target": path, "Class": "lang-pkgs", "Type": kind, "Packages": packages}
+        for path, kind in files
+    ]
     return {**CLEAN["trivy"], "Results": results}
 
 
@@ -45,6 +49,18 @@ def test_a_lock_file_that_is_there_but_was_not_read_does_not_help(project: Gate)
     (project.project / "uv.lock").write_text("version = 1\n")
     project.tool("trivy", trivy_read())
     assert project.scan().blocked
+
+
+def test_a_lock_file_does_not_answer_for_what_it_does_not_have(project: Gate) -> None:
+    """Added to pyproject.toml, not to uv.lock: `pip install .` gets it, nobody looked it up."""
+    project.tool("trivy", trivy_read(("uv.lock", "uv")))
+    changed = PYPROJECT.replace('["badlib"]', '["Bad_Lib2>=1", "badlib"]')
+    (project.project / "pyproject.toml").write_text(changed)
+    outcome = project.scan()
+    assert outcome.blocked and not outcome.crashed
+    (record,) = outcome.pdrs().values()
+    assert any("bad-lib2" in note for note in record["notes"])
+    assert project.run("verify", str(outcome.bundle)).returncode == 3  # sound, but unsigned
 
 
 def test_an_unpinned_line_blocks_although_trivy_lists_the_file(gate: Gate) -> None:

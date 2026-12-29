@@ -7,7 +7,7 @@ are interchangeable as long as they satisfy the Protocol.
 
 import json
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from sentinel.models.finding import Finding, Severity
@@ -26,6 +26,7 @@ class ParsedOutput:
             incomplete scan). None when the report is usable.
         files_read: Path → type of each file the scanner says it read completely.
             None if its report doesn't say.
+        packages: Path → names of the packages it found in each of those files.
     """
 
     findings: tuple[Finding, ...] = ()
@@ -33,6 +34,7 @@ class ParsedOutput:
     tool_version: str | None = None
     parse_error: str | None = None
     files_read: Mapping[str, str] | None = None
+    packages: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
     @property
     def finding_count(self) -> int:

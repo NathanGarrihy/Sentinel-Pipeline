@@ -10,12 +10,15 @@ class DependencyFile(BaseModel):
         path: Relative to the target, with "/" between folders.
         pinned: False if a scanner that lists this file may still have skipped part of it
             without saying so, or doesn't open files of its kind at all.
+        names: The packages it declares, where Sentinel can read them. One that the lock file
+            doesn't have was not looked up. Development-only ones are left out.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     path: str
     pinned: bool
+    names: tuple[str, ...] = ()
 
 
 class Inventory(BaseModel):

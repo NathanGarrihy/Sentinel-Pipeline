@@ -10,6 +10,9 @@ Scanner reports for small projects, at `/src` unless noted.
   Scala, Conan and conda projects, each in a folder with a lock file (`-lock`) and mostly also in one without (`-none`).
   Only the names and versions of the packages were kept. The folders without a lock file don't appear at all. Nor does
   `gems.locked`, nor, in `Directory.Packages.props`, the package `Viavar`, whose version was `$(V)`.
+- `trivy-lock-files.json`: output of the real trivy 0.69.3 for projects whose lock files were made by the real uv, Poetry,
+  npm, Yarn 1, pnpm 9, Bun and Cargo, all up to date. Only names, versions and relationships were kept. Trivy leaves
+  packages out without saying so: `idna` in `uvmember` and `poetry2`, `fsevents` in `pnpm`, `itoa` and `cc` in `cargo`.
 - `trivy-vulnerabilities.json`: output of the real trivy 0.69.3 (Windows build), scanned on 2026-12-25
   with the vulnerability database of 2026-12-24. The project, at `../src`, was one `requirements.txt`
   with `PyYAML==5.3.1` and `requests==2.31.0`. The command was the one in `sentinel.yaml`:

@@ -54,13 +54,19 @@ class TrivyParser:
 
         about = report.get("Trivy")
         version = clean(about.get("Version")) if isinstance(about, dict) else ""
-        files_read = {
-            clean(result.get("Target")): clean(result.get("Type"))
+        read = {
+            clean(result.get("Target")): result
             for result in objects(report, "Results", optional=True)
             if result.get("Class") == "lang-pkgs" and _is_complete(result)
         }
         return ParsedOutput(
-            findings=tuple(findings), tool_version=version or None, files_read=files_read
+            findings=tuple(findings),
+            tool_version=version or None,
+            files_read={path: clean(result.get("Type")) for path, result in read.items()},
+            packages={
+                path: frozenset(clean(p.get("Name")) for p in _section(result, "Packages"))
+                for path, result in read.items()
+            },
         )
 
 
