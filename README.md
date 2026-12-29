@@ -63,7 +63,9 @@ sentinel scan /tmp/demo --signing-key cosign.key
 sentinel verify evidence.zip --key cosign.pub --target /tmp/demo
 ```
 
-`verify` exits 0 only if the bundle is intact, signed by the signer you named, and its gate let the release through. Otherwise: 1 not intact or wrong signature, 3 unsigned or no signer named, 4 genuine but the gate said FAIL.
+`verify` exits 0 only if the bundle is intact, signed by the signer you named, and its gate let the release through. Otherwise: 1 not intact or wrong signature, 3 unsigned or no signer named, 4 genuine but the gate said FAIL, 5 genuine but too old.
+
+Before a deploy, also use `--target`, or a genuine bundle about other code would do, and `--max-age DAYS`, or an old one would. `--max-age` also refuses a bundle that rests on an accepted risk that has expired since. An auditor who looks at an old bundle leaves it out; expired acceptances are then only pointed out.
 
 Write the bundle outside the scanned folder (`-o`) if you want to use `--target` afterwards, or the bundle itself changes the folder's hash.
 
