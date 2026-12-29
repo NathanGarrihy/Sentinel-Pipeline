@@ -6,6 +6,7 @@ tests/redteam/test_verify.py.
 
 import hashlib
 import json
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -13,8 +14,16 @@ import pytest
 
 from sentinel.core.bundler import build_bundle
 from sentinel.core.executor import make_result
-from sentinel.core.pdr_factory import build_all_pdrs
-from sentinel.core.verifier import BundleError, check_contents, check_signature, read_bundle
+from sentinel.core.pdr_factory import build_all_pdrs, build_pdr
+from sentinel.core.verifier import (
+    BundleError,
+    Contents,
+    check_contents,
+    check_signature,
+    read_bundle,
+    why_stale,
+)
+from sentinel.models.pdr import Decision
 from tests.helpers import NOTHING_DECLARED, TARGET_HASH, make_policy, make_scan_result
 
 RECORD = "pdr/pdr-semgrep.json"
@@ -108,3 +117,53 @@ def test_an_older_format_is_refused_with_advice(files: dict[str, bytes]) -> None
     files["manifest.json"] = json.dumps(manifest).encode()
     with pytest.raises(BundleError, match="Use the Sentinel version that wrote it"):
         check_contents(files)
+
+
+NOON = datetime(2027, 3, 10, 12, tzinfo=UTC)
+RISK = """
+accepted_risks:
+  - {id: x, package: app.py, reason: r, approver: Jane, expires: 2027-03-12}
+"""
+
+
+def _decided(at: datetime, required: bool = True) -> Contents:
+    """What a bundle says that rests on RISK."""
+    policy = make_policy(RISK)
+    finding = '{"results": [{"check_id": "x", "path": "app.py"}]}'
+    pdr = build_pdr(make_scan_result(stdout=finding), policy, TARGET_HASH, NOTHING_DECLARED, at)
+    assert pdr.decision is Decision.WARNING_ACCEPTED
+    return Contents(
+        verdict=pdr.decision,
+        policy_sha256=policy.sha256,
+        pdrs=(pdr,),
+        inventory=NOTHING_DECLARED,
+        required=frozenset({"semgrep"} if required else ()),
+    )
+
+
+@pytest.mark.parametrize(
+    ("days_later", "max_age", "reason"),
+    [
+        (0, 1, None),
+        (1, 1, None),
+        (1.01, 1, "1 days ago, on 2027-03-10"),
+        (2, 30, None),  # 12 March, the last day of the acceptance
+        (3, 30, "accepted by Jane until 2027-03-12"),
+        (-0.003, 1, None),  # a clock 4 minutes ahead
+        (-1, 1, "in the future"),
+    ],
+)
+def test_why_stale(days_later: float, max_age: int, reason: str | None) -> None:
+    found = why_stale(_decided(NOON), max_age, NOON + timedelta(days=days_later))
+    assert found is None if reason is None else reason in (found or "")
+
+
+def test_an_expired_acceptance_of_an_advisory_scanner_does_not_count() -> None:
+    assert why_stale(_decided(NOON, required=False), 30, NOON + timedelta(days=9)) is None
+
+
+def test_the_day_is_the_day_in_utc() -> None:
+    """As in `judge`: at 00:30 in Zurich on the 13th it is still the 12th in UTC."""
+    zurich = datetime.fromisoformat("2027-03-13T00:30:00+01:00")
+    assert zurich.date() == date(2027, 3, 13)
+    assert why_stale(_decided(NOON), 30, zurich) is None
