@@ -6,6 +6,10 @@ Scanner reports for small projects, at `/src` unless noted.
   (`requirements.txt` with `packaging==24.0` and a bare `flask`), `uv` (`pyproject.toml` and `uv.lock`), `nolock` (only a
   `pyproject.toml`), `pom` (no dependencies) and `pom-no-version` (a dependency without a version). It shows what trivy
   leaves out without saying so: `flask`, and all of `nolock`.
+- `trivy-more-ecosystems.json`: output of the real trivy 0.69.3 for small .NET, PHP, Ruby, Dart, Elixir, Swift, CocoaPods,
+  Scala, Conan and conda projects, each in a folder with a lock file (`-lock`) and mostly also in one without (`-none`).
+  Only the names and versions of the packages were kept. The folders without a lock file don't appear at all. Nor does
+  `gems.locked`, nor, in `Directory.Packages.props`, the package `Viavar`, whose version was `$(V)`.
 - `trivy-vulnerabilities.json`: output of the real trivy 0.69.3 (Windows build), scanned on 2026-12-25
   with the vulnerability database of 2026-12-24. The project, at `../src`, was one `requirements.txt`
   with `PyYAML==5.3.1` and `requests==2.31.0`. The command was the one in `sentinel.yaml`:

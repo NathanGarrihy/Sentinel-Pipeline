@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from sentinel.core.inventory import take_inventory, unread_dependencies
+from sentinel.core.parsers.trivy import TrivyParser
 from tests.helpers import make_inventory
 
 
@@ -43,6 +44,26 @@ def _found(root: Path) -> dict[str, bool]:
         ("Cargo.toml", '[target."cfg(unix)".dependencies]\nlibc = "0.2"'),
         ("build.gradle", "dependencies { implementation 'a:b:1' }"),
         ("requirements/base.txt", "flask"),
+        ("requirements.in", "flask"),
+        ("App.csproj", '<Project><PackageReference Include="A" Version="1" /></Project>'),
+        ("App.FSPROJ", '<PackageReference\nInclude="A" />'),
+        ("packages.config", '<packages><package id="A" version="1" /></packages>'),
+        ("Packages.Config", '<packages><package id="A" version="1" /></packages>'),
+        ("composer.json", '{"require": {"php": ">=8", "guzzlehttp/guzzle": "^7"}}'),
+        ("composer.json", '{"require": '),
+        ("Gemfile", 'source "https://rubygems.org"\ngroup :web do\n  gem "rack"\nend'),
+        ("Gemfile", "gemspec"),
+        ("gems.rb", 'gem "rack"'),
+        ("a.gemspec", 's.add_dependency "rack"'),
+        ("a.gemspec", 's.add_runtime_dependency "rack"'),
+        ("pubspec.yaml", "name: a\ndependencies:\n  http: ^1.0.0"),
+        ("mix.exs", 'defp deps, do: [{:phoenix, "~> 1.6"}]'),
+        ("Package.swift", '.package(url: "https://example.com/a.git", from: "2.0.0")'),
+        ("Podfile", "target 'A' do\n  pod 'AFNetworking'\nend"),
+        ("build.sbt", 'libraryDependencies += "a" %% "b" % "1"'),
+        ("conanfile.txt", "[requires]\nzlib/1.2.11"),
+        ("conanfile.py", 'def requirements(self):\n    self.requires("zlib/1.2.11")'),
+        ("environment.yml", "dependencies:\n  - openssl=1.1.1"),
     ],
 )
 def test_declares(tmp_path: Path, name: str, text: str) -> None:
@@ -60,6 +81,17 @@ def test_declares(tmp_path: Path, name: str, text: str) -> None:
         ("Cargo.toml", '[package]\nname = "a"'),
         ("requirements.txt", "# nothing\n\n--index-url https://pypi.org/simple\n-e .\n"),
         ("notes.txt", "flask"),
+        ("App.csproj", '<Project><ProjectReference Include="../B/B.csproj" /></Project>'),
+        ("packages.config", "<packages></packages>"),
+        ("composer.json", '{"require": {"php": ">=8", "ext-json": "*"}}'),
+        ("composer.json", '{"require-dev": {"a/b": "1"}}'),
+        ("composer.json", '{"require": []}'),
+        ("Gemfile", '# gem "rack"\nsource "https://rubygems.org"'),
+        ("a.gemspec", 's.add_development_dependency "rspec"'),
+        ("pubspec.yaml", "name: a\ndev_dependencies:\n  test: any"),
+        ("mix.exs", 'defp deps do\n  [\n    # {:dep_from_hexpm, "~> 0.3.0"}\n  ]\nend'),
+        ("Package.swift", 'let package = Package(name: "a")'),
+        ("environment.yml", "production:\n  url: https://example.com"),
     ],
 )
 def test_declares_nothing(tmp_path: Path, name: str, text: str) -> None:
@@ -106,6 +138,55 @@ def test_a_hostile_line_does_not_stall_the_gate(line: str, tmp_path: Path) -> No
     start = time.perf_counter()
     assert _found(tmp_path) == {"requirements.txt": False}
     assert time.perf_counter() - start < 2  # milliseconds; most of a minute if it is quadratic
+
+
+DOTNET = '<Project><PackageReference Include="A" Version="1" /></Project>'
+
+
+def test_a_dotnet_project_inherits_from_the_folders_above(tmp_path: Path) -> None:
+    """MSBuild adds what Directory.Build.props says to every project below it."""
+    _write(tmp_path, "src/Directory.Build.props", DOTNET)
+    _write(tmp_path, "src/deep/er/A.csproj", "<Project/>")
+    _write(tmp_path, "src/B.csproj", "<Project/>")
+    _write(tmp_path, "other/C.csproj", "<Project/>")
+    assert list(_found(tmp_path)) == ["src/B.csproj", "src/deep/er/A.csproj"]
+
+
+def test_central_versions_declare_only_what_every_project_gets(tmp_path: Path) -> None:
+    _write(tmp_path, "Directory.Packages.props", '<PackageVersion Include="A" Version="1" />')
+    _write(tmp_path, "A.csproj", "<Project/>")
+    assert _found(tmp_path) == {}
+    _write(tmp_path, "Directory.Packages.props", '<GlobalPackageReference Include="A" />')
+    assert list(_found(tmp_path)) == ["A.csproj"]
+
+
+def test_packages_that_composer_installed_are_not_declarations(tmp_path: Path) -> None:
+    _write(tmp_path, "vendor/a/b/composer.json", '{"require": {"c/d": "1"}}')
+    assert list(_found(tmp_path)) == ["vendor/a/b/composer.json"]
+    _write(tmp_path, "vendor/composer/installed.json", "{}")
+    assert _found(tmp_path) == {}
+    assert take_inventory(str(tmp_path)).skipped == ("vendor",)
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("mix.exs", "{:" * 50_000),
+        ("mix.exs", "{:a" + " " * 100_000 + "x"),
+        ("mix.exs", "\n" * 100_000),
+        ("Gemfile", "\n" * 100_000 + " " * 100_000 + "x"),
+        ("pubspec.yaml", ("dependencies" + " " * 1_000) * 100),
+        ("Package.swift", (".package" + " " * 1_000) * 100),
+    ],
+    ids=["openings", "spaces", "lines", "indent", "yaml", "swift"],
+)
+def test_a_hostile_project_file_does_not_stall_the_gate(
+    tmp_path: Path, name: str, text: str
+) -> None:
+    _write(tmp_path, name, text)
+    start = time.perf_counter()
+    take_inventory(str(tmp_path))
+    assert time.perf_counter() - start < 2
 
 
 def test_undecodable_file_counts_as_declaring(tmp_path: Path) -> None:
@@ -155,6 +236,24 @@ def test_links_are_not_followed(tmp_path: Path) -> None:
         ("requirements-dev.txt", "requirements.txt", "pip", True),
         ("web/app/package.json", "web/yarn.lock", "yarn", True),
         ("go.mod", "go.mod", "gomod", True),
+        ("src/App.csproj", "src/packages.lock.json", "nuget", True),
+        ("packages.config", "packages.config", "nuget", True),
+        ("composer.json", "composer.lock", "composer", True),
+        ("Gemfile", "Gemfile.lock", "bundler", True),
+        ("a.gemspec", "Gemfile.lock", "bundler", True),
+        ("app/pubspec.yaml", "pubspec.lock", "pub", True),
+        ("apps/a/mix.exs", "mix.lock", "hex", True),
+        ("Package.swift", "Package.resolved", "swift", True),
+        ("Podfile", "Podfile.lock", "cocoapods", True),
+        ("core/build.sbt", "build.sbt.lock", "sbt", True),
+        ("conanfile.py", "conan.lock", "conan", True),
+        ("requirements.in", "requirements.txt", "pip", True),
+        # Trivy leaves out versions given by a variable, and says nothing about what they pull in
+        ("App.csproj", "Directory.Packages.props", "packages-props", False),
+        # An old project's list of packages says nothing about a new project's references
+        ("App.csproj", "packages.config", "nuget", False),
+        ("src/App.csproj", "packages.lock.json", "nuget", False),
+        ("lib/composer.json", "composer.lock", "composer", False),
         # Only uv has a lock file for several Python projects at once
         ("services/a/pyproject.toml", "requirements.txt", "pip", False),
         ("web2/package.json", "web/package-lock.json", "npm", False),
@@ -169,6 +268,38 @@ def test_which_lock_file_answers_for_what(
 ) -> None:
     unread, _ = unread_dependencies(make_inventory(pinned=(declared,)), {lock: kind})
     assert unread == ([] if is_read else [declared])
+
+
+def test_conda_packages_are_listed_by_trivy_but_never_looked_up(tmp_path: Path) -> None:
+    """Trivy 0.69.3 finds 3 flaws in flask 1.0 and PyYAML 5.3.1 by pip, and none by conda."""
+    _write(tmp_path, "environment.yml", "dependencies:\n  - pip:\n    - flask==1.0")
+    inventory = take_inventory(str(tmp_path))
+    unread, _ = unread_dependencies(inventory, {"environment.yml": "conda-environment"})
+    assert unread == ["environment.yml"]
+
+
+def test_lock_files_as_the_real_trivy_names_them() -> None:
+    """Each project has a folder with a lock file ("ruby-lock") and mostly one without."""
+    report = (Path(__file__).parent / "fixtures" / "trivy-more-ecosystems.json").read_text("utf-8")
+    read = TrivyParser().parse(report, 0).files_read or {}
+    names = {
+        "nuget": "App.csproj",
+        "composer": "composer.json",
+        "ruby": "Gemfile",
+        "dart": "pubspec.yaml",
+        "elixir": "mix.exs",
+        "swift": "Package.swift",
+        "pods": "Podfile",
+        "sbt": "build.sbt",
+        "conan": "conanfile.txt",
+    }
+    locked = [f"{folder}-lock/{name}" for folder, name in names.items()]
+    unlocked = [f"{folder}-none/{name}" for folder, name in names.items()]
+    # Read by trivy, but only in part, or a kind of lock file that it doesn't know
+    unlocked += ["nuget-props/App.csproj", "ruby-gemsrb/gems.rb"]
+    declared = (*locked, *unlocked, "nuget-config/packages.config")
+    unread, _ = unread_dependencies(make_inventory(pinned=declared), read)
+    assert sorted(unread) == sorted(unlocked)
 
 
 def test_a_partly_read_file_answers_for_nothing() -> None:

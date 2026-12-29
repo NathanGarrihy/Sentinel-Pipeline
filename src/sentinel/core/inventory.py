@@ -7,7 +7,8 @@ The files come from the code being judged. They are only parsed as data, and one
 parsed counts as declaring dependencies: at worst that blocks a release that was fine.
 
 Not counted: dependencies that are only for development (npm "devDependencies", Python
-"dependency-groups"). Trivy leaves those out by design.
+"dependency-groups", Composer "require-dev", Dart "dev_dependencies"). Trivy leaves most of
+those out by design.
 """
 
 import json
@@ -24,6 +25,7 @@ from sentinel.models.inventory import DependencyFile, Inventory
 
 # Installed copies of dependencies, not declarations of them.
 _SKIPPED_FOLDERS = {"node_modules", ".venv"}
+_INSTALLED_BY_COMPOSER = "vendor/composer/installed.json"
 
 _SOURCE_SUFFIXES = {
     ".bash", ".c", ".cc", ".cjs", ".clj", ".cpp", ".cs", ".dart", ".ex", ".exs", ".go", ".h",
@@ -41,11 +43,17 @@ def take_inventory(target: str) -> Inventory:
     declared: list[DependencyFile] = []
     sources: Counter[str] = Counter()
     skipped: list[str] = []
+    dotnet_shared: list[Path] = []
     for folder, subfolders, names in os.walk(root, onerror=_raise):
         here = Path(folder)
         if here == root and ".git" in subfolders:
             subfolders.remove(".git")
-        for name in _SKIPPED_FOLDERS.intersection(subfolders):
+        installed = set(_SKIPPED_FOLDERS)
+        if (here / _INSTALLED_BY_COMPOSER).is_file():
+            installed.add("vendor")
+        if any(_adds_to_projects(here / name) for name in names):
+            dotnet_shared.append(here)
+        for name in installed.intersection(subfolders):
             subfolders.remove(name)
             skipped.append(_relative(here / name, root))
         for name in names:
@@ -57,6 +65,8 @@ def take_inventory(target: str) -> Inventory:
             if check is None:
                 continue
             declares, pinned = _examine(path, check)
+            if path.suffix.lower() in _DOTNET_PROJECTS:
+                declares = declares or any(here.is_relative_to(above) for above in dotnet_shared)
             if declares:
                 declared.append(DependencyFile(path=_relative(path, root), pinned=pinned))
     return Inventory(
@@ -94,12 +104,39 @@ def _examine(path: Path, check: _Check) -> tuple[bool, bool]:
 def _declaration_check(path: Path) -> _Check | None:
     if _is_requirements(path.name, path.parent.name):
         return _requirements
-    return _CHECKS.get(path.name)
+    return _CHECKS.get(_kind_of(path.name))
+
+
+def _kind_of(name: str) -> str:
+    """The key of a file name in _CHECKS and _LOCKS: some kinds are told by the suffix alone.
+
+    NuGet does not mind the case of a name, but trivy does, and leaves out "Packages.config".
+    """
+    suffix = Path(name).suffix.lower()
+    if suffix in _DOTNET_PROJECTS:
+        return ".csproj"
+    if suffix == ".gemspec":
+        return suffix
+    return "packages.config" if name.lower() == "packages.config" else name
+
+
+_DOTNET_PROJECTS = {".csproj", ".fsproj", ".vbproj"}
+
+
+def _adds_to_projects(path: Path) -> bool:
+    """True for a file that gives packages to every .NET project in its folder and below."""
+    name = path.name.lower()
+    if name in ("directory.build.props", "directory.build.targets"):
+        return _examine(path, _mentions(r"<PackageReference\b"))[0]
+    return name == "directory.packages.props" and _examine(
+        path, _mentions(r"<GlobalPackageReference\b")
+    )[0]
 
 
 def _is_requirements(name: str, folder: str) -> bool:
-    """requirements.txt, requirements-dev.txt, requirements/base.txt"""
-    return name.endswith(".txt") and (name.startswith("requirements") or folder == "requirements")
+    """requirements.txt, requirements-dev.txt, requirements/base.txt, and .in for pip-tools"""
+    in_name = name.startswith("requirements") or folder == "requirements"
+    return in_name and name.endswith((".txt", ".in"))
 
 
 # The only form trivy reads in full: one exact version, maybe with a marker and hashes.
@@ -163,15 +200,27 @@ def _package_json(text: str) -> tuple[bool, bool]:
     return any(data.get(key) for key in keys), True
 
 
+def _composer(text: str) -> tuple[bool, bool]:
+    """Packages are "vendor/name". "php" and "ext-json" are what the machine must provide."""
+    return any("/" in name for name in json.loads(text).get("require", ())), True
+
+
 def _mentions(pattern: str) -> _Check:
     """For formats that are programs, or too loose to parse."""
-    return lambda text: (re.search(pattern, text) is not None, True)
+    return lambda text: (re.search(pattern, text, re.MULTILINE) is not None, True)
+
+
+def _conda(text: str) -> tuple[bool, bool]:
+    """Trivy lists these packages but has no vulnerability data for them, so never "read"."""
+    return re.search(r"^dependencies\b", text, re.MULTILINE) is not None, False
 
 
 def _always(text: str) -> tuple[bool, bool]:
     """Trivy lists these even when they declare nothing, so there is no need to look."""
     return True, True
 
+
+_GEMFILE = r"^[ \t]*+(gem|gemspec|eval_gemfile)\b"
 
 _CHECKS: Mapping[str, _Check] = {
     "pyproject.toml": _toml(_pyproject),
@@ -184,6 +233,21 @@ _CHECKS: Mapping[str, _Check] = {
     "build.gradle.kts": _mentions("dependencies"),
     "go.mod": _always,
     "Cargo.toml": _toml(_cargo),
+    ".csproj": _mentions(r"<PackageReference\b"),
+    "packages.config": _mentions(r"<package\b"),
+    "composer.json": _composer,
+    "Gemfile": _mentions(_GEMFILE),
+    "gems.rb": _mentions(_GEMFILE),
+    ".gemspec": _mentions(r"\badd_(runtime_)?dependency\b"),
+    "pubspec.yaml": _mentions(r"^dependencies\b"),
+    "mix.exs": _mentions(r"^[^#\n]*\{:\w++[ \t]*+,"),
+    "Package.swift": _mentions(r"\.package\b"),
+    "Podfile": _mentions(r"^[ \t]*+pod\b"),
+    "build.sbt": _mentions("libraryDependencies"),
+    "conanfile.txt": _mentions("requires"),
+    "conanfile.py": _mentions("requires"),
+    "environment.yml": _conda,
+    "environment.yaml": _conda,
 }
 
 
@@ -202,6 +266,16 @@ _LOCKS: Mapping[str, tuple[set[str], set[str]]] = {
     "build.gradle": _GRADLE,
     "build.gradle.kts": _GRADLE,
     "Cargo.toml": ({"cargo"}, {"cargo"}),
+    "composer.json": ({"composer"}, set()),
+    "Gemfile": ({"bundler"}, set()),
+    ".gemspec": ({"bundler"}, set()),
+    "pubspec.yaml": ({"pub"}, {"pub"}),
+    "mix.exs": ({"hex"}, {"hex"}),
+    "Package.swift": ({"swift"}, set()),
+    "Podfile": ({"cocoapods"}, set()),
+    "build.sbt": ({"sbt"}, {"sbt"}),
+    "conanfile.txt": ({"conan"}, set()),
+    "conanfile.py": ({"conan"}, set()),
 }
 
 
@@ -231,7 +305,12 @@ def unread_dependencies(
 def _has_lock(path: str, read: Mapping[str, str]) -> bool:
     folder, _, name = path.rpartition("/")
     is_requirements = _is_requirements(name, folder.rpartition("/")[2])
-    beside, above = _PYTHON if is_requirements else _LOCKS.get(name, (set(), set()))
+    if _kind_of(name) == ".csproj":
+        # By name, because trivy gives packages.config, of older projects, the same type.
+        # Directory.Packages.props doesn't count: trivy leaves out versions given by a variable,
+        # and the file doesn't name what the packages themselves pull in.
+        return f"{folder}/packages.lock.json".lstrip("/") in read
+    beside, above = _PYTHON if is_requirements else _LOCKS.get(_kind_of(name), (set(), set()))
     for lock, kind in read.items():
         lock_folder = lock.rpartition("/")[0]
         if lock_folder == folder and kind in beside:
