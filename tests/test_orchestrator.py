@@ -3,7 +3,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from sentinel.core.config import ScannerConfig, ScannerType, SentinelConfig, SigningConfig
-from sentinel.core.orchestrator import inject_target, run_scan
+from sentinel.core.orchestrator import inject_target, run_scan, scanner_environment
 from sentinel.models.execution import ExecutionResult
 
 
@@ -15,6 +15,15 @@ def _make_result(stdout: str = "", exit_code: int = 0) -> ExecutionResult:
         exit_code=exit_code,
         output_hash=hashlib.sha256(stdout.encode()).hexdigest(),
     )
+
+
+def test_scanners_get_no_settings_and_no_signing_secrets() -> None:
+    harmless = {"PATH": "/bin", "HTTPS_PROXY": "p", "TRIVY_DB_REPOSITORY": "mirror"}
+    settings = {"TRIVY_SEVERITY": "LOW", "semgrep_baseline_commit": "x", "SYFT_EXCLUDE": "**"}
+    secrets = {"ACTIONS_ID_TOKEN_REQUEST_URL": "u", "COSIGN_PASSWORD": "p"}
+    kept, ignored = scanner_environment({**harmless, **settings, **secrets})
+    assert kept == harmless
+    assert ignored == sorted(settings)
 
 
 def _make_config(scanners: list[ScannerConfig]) -> SentinelConfig:

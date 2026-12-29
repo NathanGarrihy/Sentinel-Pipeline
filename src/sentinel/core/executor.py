@@ -4,6 +4,7 @@ import os
 import signal
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
 
@@ -45,11 +46,18 @@ class ToolExecutor:
                  uses one that holds nothing but the policy.
         timeout: Seconds before the tool, and anything it started, is killed. `execute` can
                  be given another limit for one command.
+        env:     Environment variables for the tool. None means Sentinel's own.
     """
 
-    def __init__(self, cwd: Path | None = None, timeout: float = 300) -> None:
+    def __init__(
+        self,
+        cwd: Path | None = None,
+        timeout: float = 300,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
         self._cwd = cwd
         self._timeout = timeout
+        self._env = env
 
     def execute(self, command: list[str], timeout: float | None = None) -> ExecutionResult:
         limit = self._timeout if timeout is None else timeout
@@ -57,6 +65,7 @@ class ToolExecutor:
             process = subprocess.Popen(
                 command,
                 cwd=self._cwd,
+                env=self._env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

@@ -188,8 +188,10 @@ class Gate:
             [str(self.tools / name), *args], cwd=self.project, capture_output=True, text=True
         ).stdout
 
-    def run(self, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-        env = {
+    def run(
+        self, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        clean_env = {
             "PATH": f"{self.tools}:/usr/bin:/bin",
             "HOME": str(self.root),
             "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
@@ -199,7 +201,7 @@ class Gate:
         return subprocess.run(
             [sys.executable, "-c", "from sentinel.cli.main import app; app()", *args],
             cwd=cwd or self.project,
-            env=env,
+            env={**clean_env, **(env or {})},
             capture_output=True,
             text=True,
             errors="replace",
@@ -213,9 +215,10 @@ class Gate:
         pre: tuple[str, ...] = (),
         sign: bool = False,
         output: str = "../evidence.zip",
+        env: dict[str, str] | None = None,
     ) -> Outcome:
         flags = [] if sign else ["--skip-signing"]
-        done = self.run(*pre, "scan", "--output", output, *flags, *options, "--", target)
+        done = self.run(*pre, "scan", "--output", output, *flags, *options, "--", target, env=env)
         bundle = self.project / output
         return Outcome(done.returncode, done.stdout + done.stderr, bundle)
 

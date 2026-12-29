@@ -6,6 +6,7 @@ are deferred to the PDR factory (Rule B). A non-zero exit code never aborts the 
 """
 
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 from sentinel.core.config import SentinelConfig
@@ -22,6 +23,33 @@ _UNSAFE_SETTINGS = {"checkov": (".checkov.yaml", ".checkov.yml")}
 # What to ask a scanner for the date of its vulnerability data, which its report leaves out.
 # It is asked after the scan, because the scan may first fetch newer data.
 _DATABASE_QUERIES = {"trivy": ["version", "--format", "json"]}
+
+
+# Every option of these tools can also be set by a variable, for example TRIVY_SEVERITY. The
+# record shows the command only, so a scan weakened that way would look complete.
+_SETTINGS = ("TRIVY_", "SEMGREP_", "SYFT_", "CHECKOV_", "CKV_")
+# These say where to fetch or keep things, or who is asking, not what to look for.
+_HARMLESS_SETTINGS = {
+    "TRIVY_CACHE_DIR", "TRIVY_DB_REPOSITORY", "TRIVY_JAVA_DB_REPOSITORY", "TRIVY_USERNAME",
+    "TRIVY_PASSWORD", "TRIVY_REGISTRY_TOKEN", "SEMGREP_APP_TOKEN",
+}
+# What a workflow signs with. Scanners have no use for it.
+_SIGNING_SECRETS = ("ACTIONS_ID_TOKEN_REQUEST_", "SIGSTORE_ID_TOKEN", "COSIGN_")
+
+
+def scanner_environment(environment: Mapping[str, str]) -> tuple[dict[str, str], list[str]]:
+    """The environment to run scanners in: (variables, names of the settings left out)."""
+    settings = [
+        name
+        for name in environment
+        if name.upper().startswith(_SETTINGS) and name.upper() not in _HARMLESS_SETTINGS
+    ]
+    kept = {
+        name: value
+        for name, value in environment.items()
+        if name not in settings and not name.upper().startswith(_SIGNING_SECRETS)
+    }
+    return kept, sorted(settings)
 
 
 def has_database(scanner_name: str) -> bool:
