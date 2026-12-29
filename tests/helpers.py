@@ -52,6 +52,7 @@ def make_scan_result(
     stdout: str = '{"results": []}',
     exit_code: int = 0,
     target: str = "/src",
+    database: bytes | None = None,
 ) -> ScanResult:
     return ScanResult(
         scanner_name=name,
@@ -59,4 +60,5 @@ def make_scan_result(
         command=(name, target),
         target=target,
         result=make_result(stdout.encode(), b"", exit_code),
+        database=database,
     )

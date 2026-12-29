@@ -7,7 +7,8 @@ This module is the policy enforcement heart of Sentinel. For each scanner, `judg
   4. Adds a finding for each file whose declared dependencies no scanner read, and one if a
      code scanner read no file at all. Notes what else was left out. A person can accept such
      a finding like any other.
-  5. Decides: broken scan or anything left → FAIL, only accepted ones → WARNING_ACCEPTED,
+  5. Adds a finding if the vulnerability data was older than the policy allows.
+  6. Decides: broken scan or anything left → FAIL, only accepted ones → WARNING_ACCEPTED,
      nothing over the threshold → PASS.
 
 `judge` uses nothing but its arguments, so `sentinel verify` can run it again on the files in
@@ -26,7 +27,7 @@ from sentinel.core.parsers.base import ParsedOutput, ScannerParser, clean
 from sentinel.core.parsers.checkov import CheckovParser
 from sentinel.core.parsers.semgrep import SemgrepParser
 from sentinel.core.parsers.syft import SyftParser
-from sentinel.core.parsers.trivy import TrivyParser
+from sentinel.core.parsers.trivy import TrivyParser, database_date
 from sentinel.core.policy import Policy
 from sentinel.core.vex import find_acceptance
 from sentinel.models.finding import AcceptedFinding, Finding, Severity
@@ -47,6 +48,7 @@ _PARSERS: dict[str, ScannerParser] = {
 
 UNSCANNED = "unscanned-dependencies"
 UNSCANNED_SOURCE = "unscanned-source"
+STALE_DATABASE = "stale-vulnerability-data"
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +62,7 @@ class Judgement:
     accepted: tuple[AcceptedFinding, ...] = ()
     notes: tuple[str, ...] = ()
     tool_version: str | None = None
+    database_date: datetime | None = None
 
 
 def judge(
@@ -86,6 +89,13 @@ def judge(
     accepted: list[AcceptedFinding] = []
     notes = list(parsed.notes)
     gaps, gap_notes = _gaps(scan_result.scanner_type, parsed, inventory)
+    made = None
+    if scan_result.database is not None:
+        made = database_date(scan_result.database)
+        max_age = policy.config.policy.max_database_age_days
+        too_old, note = _database_age(scan_result.scanner_name, made, max_age, today)
+        gaps += too_old
+        gap_notes.append(note)
     findings = (*parsed.findings, *gaps)
     for reported in findings:
         if not reported.severity.reaches(threshold):
@@ -117,7 +127,29 @@ def judge(
         accepted=tuple(accepted),
         notes=tuple(notes),
         tool_version=parsed.tool_version,
+        database_date=made,
     )
+
+
+def _database_age(
+    scanner_name: str, made: datetime | None, max_age_days: int | None, today: date
+) -> tuple[list[Finding], str]:
+    """Judge the age of the vulnerability data: (findings, note).
+
+    A scanner finds nothing about flaws that were published after its data was made.
+    """
+    if made is None:
+        note = "the scanner did not say how old its vulnerability data is"
+        fresh = False
+    else:
+        day = made.astimezone(UTC).date()
+        note = f"vulnerability data of {day}"
+        # Data of tomorrow can come from a clock that is a little ahead. Later is nonsense.
+        fresh = -1 <= (today - day).days <= (max_age_days or 0)
+    if max_age_days is None or fresh:
+        return [], note
+    note += f", and the policy allows {max_age_days} days"
+    return [Finding(id=STALE_DATABASE, severity=Severity.UNKNOWN, package=scanner_name)], note
 
 
 def _parse(scan_result: ScanResult) -> ParsedOutput:
@@ -235,6 +267,7 @@ def build_pdr(
         tool_version=judgement.tool_version,
         command=scan_result.command,
         exit_code=result.exit_code,
+        database_date=judgement.database_date,
         target=scan_result.target,
         input_hash=input_hash,
         input_hash_kind=kind,

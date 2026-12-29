@@ -13,6 +13,7 @@ Bundle layout:
     ├── raw/                          # What each scanner printed, byte for byte
     │   ├── inventory.json            # What there was to check, listed by Sentinel itself
     │   ├── {name}-output.json
+    │   ├── {name}-database.json      # How old its vulnerability data was, by its own account
     │   └── {name}-stderr.txt
     └── policy/                       # What judged: sentinel.yaml, rules, VEX, evidence
 
@@ -80,6 +81,10 @@ def stderr_path(scanner_name: str) -> str:
     return f"raw/{scanner_name}-stderr.txt"
 
 
+def database_path(scanner_name: str) -> str:
+    return f"raw/{scanner_name}-database.json"
+
+
 def build_bundle(
     scan_results: list[ScanResult],
     pdrs: list[PolicyDecisionRecord],
@@ -111,6 +116,8 @@ def build_bundle(
         name = scan_result.scanner_name
         files[evidence_path(name)] = scan_result.result.stdout_bytes
         files[stderr_path(name)] = scan_result.result.stderr_bytes
+        if scan_result.database is not None:
+            files[database_path(name)] = scan_result.database
         files[pdr_path(name)] = pdr.model_dump_json(indent=2).encode()
 
     manifest = {

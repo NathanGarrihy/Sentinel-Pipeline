@@ -64,7 +64,8 @@ here = pathlib.Path({home!r})
 name = {name!r}
 args = sys.argv[1:]
 if args[:1] in (["--version"], ["version"], ["-v"]):
-    print("1.0.0")
+    answer = here / (name + ".version")
+    print(answer.read_text() if answer.exists() else "1.0.0")
     sys.exit(0)
 with (here / (name + ".calls")).open("a") as log:
     log.write(json.dumps({{"argv": args, "cwd": str(pathlib.Path.cwd())}}) + "\\n")

@@ -19,6 +19,27 @@ from sentinel.models.scan_result import ScanResult
 _UNSAFE_SETTINGS = {"checkov": (".checkov.yaml", ".checkov.yml")}
 
 
+# What to ask a scanner for the date of its vulnerability data, which its report leaves out.
+# It is asked after the scan, because the scan may first fetch newer data.
+_DATABASE_QUERIES = {"trivy": ["version", "--format", "json"]}
+
+
+def has_database(scanner_name: str) -> bool:
+    """True if a bundle must say how old this scanner's vulnerability data was."""
+    return scanner_name in _DATABASE_QUERIES
+
+
+def _database_query(command: list[str], scanner_name: str) -> list[str]:
+    """The query, for the same database that the scan used."""
+    query = [command[0], *_DATABASE_QUERIES[scanner_name]]
+    for position, argument in enumerate(command):
+        if argument == "--cache-dir":
+            query += command[position : position + 2]
+        elif argument.startswith("--cache-dir="):
+            query.append(argument)
+    return query
+
+
 def inject_target(command: list[str], target: str) -> list[str]:
     """Replace every `{target}` placeholder in a command list with the given target.
 
@@ -61,6 +82,10 @@ def run_scan(
 
         execution_result = _refuse(scanner.name, target) or executor.execute(command)
 
+        database = None
+        if has_database(scanner.name):
+            database = executor.execute(_database_query(command, scanner.name)).stdout_bytes
+
         results.append(
             ScanResult(
                 scanner_name=scanner.name,
@@ -68,6 +93,7 @@ def run_scan(
                 command=tuple(command),
                 target=target,
                 result=execution_result,
+                database=database,
             )
         )
 

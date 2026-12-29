@@ -31,6 +31,7 @@ from sentinel.core.bundler import (
     MANIFEST,
     SIGNATURE,
     SIGNING_STATUS,
+    database_path,
     pdr_path,
     stderr_path,
 )
@@ -38,7 +39,7 @@ from sentinel.core.config import ConfigParseError, ScannerConfig
 from sentinel.core.executor import ExecutorProtocol, make_result
 from sentinel.core.hashing import DIRECTORY, hash_target, sha256_hex
 from sentinel.core.inventory import take_inventory
-from sentinel.core.orchestrator import inject_target
+from sentinel.core.orchestrator import has_database, inject_target
 from sentinel.core.pdr_factory import build_pdr, evidence_path, overall_verdict
 from sentinel.core.policy import SAFE_NAME, Policy
 from sentinel.models.inventory import Inventory
@@ -157,7 +158,9 @@ def check_contents(files: Mapping[str, bytes]) -> Contents:
     expected = {INVENTORY, *(f"{prefix}{name}" for name in policy.files)}
     pdrs = []
     for scanner in policy.config.scanners:
-        paths = (pdr_path(scanner.name), evidence_path(scanner.name), stderr_path(scanner.name))
+        paths = [pdr_path(scanner.name), evidence_path(scanner.name), stderr_path(scanner.name)]
+        if has_database(scanner.name):
+            paths.append(database_path(scanner.name))
         for path in paths:
             if path not in files:
                 raise BundleError(f"{path} is missing, though the policy runs {scanner.name}")
@@ -253,6 +256,7 @@ def _check_pdr(
         result=make_result(
             files[evidence_path(scanner.name)], files[stderr_path(scanner.name)], stated.exit_code
         ),
+        database=files.get(database_path(scanner.name)),
     )
     target_hash = (stated.input_hash_kind, stated.input_hash)
     rebuilt = build_pdr(scan_result, policy, target_hash, inventory, now=stated.timestamp)

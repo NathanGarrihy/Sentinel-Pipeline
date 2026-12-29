@@ -142,11 +142,17 @@ class VexConfig(StrictModel):
 
 
 class PolicyConfig(StrictModel):
-    """How findings are judged. The defaults block on HIGH and accept nothing."""
+    """How findings are judged. The defaults block on HIGH and accept nothing.
+
+    Attributes:
+        max_database_age_days: Block if a scanner's vulnerability data is older than this, or
+            of unknown age. None: only note its date.
+    """
 
     fail_on: Thresholds = Thresholds()
     accepted_risks: list[AcceptedRisk] = []
     vex: VexConfig = VexConfig()
+    max_database_age_days: Annotated[int, Field(strict=True, ge=1)] | None = None
 
 
 class SentinelConfig(StrictModel):

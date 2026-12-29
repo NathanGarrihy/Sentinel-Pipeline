@@ -13,6 +13,8 @@ An entry of class "lang-pkgs" is a dependency file that trivy read, listed even 
 clean. A file it doesn't understand is left out without a word.
 """
 
+import json
+from datetime import datetime
 from typing import Any
 
 from sentinel.core.parsers.base import (
@@ -60,6 +62,18 @@ class TrivyParser:
         return ParsedOutput(
             findings=tuple(findings), tool_version=version or None, files_read=files_read
         )
+
+
+def database_date(answer: bytes) -> datetime | None:
+    """When the vulnerability data was made, from `trivy version --format json`.
+
+    None if it doesn't say, which it doesn't if there is no database.
+    """
+    try:
+        made = datetime.fromisoformat(json.loads(answer)["VulnerabilityDB"]["UpdatedAt"])
+    except (ValueError, TypeError, LookupError, RecursionError):
+        return None
+    return made if made.tzinfo else None
 
 
 def _is_complete(result: dict[str, Any]) -> bool:

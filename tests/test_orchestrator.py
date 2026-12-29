@@ -55,7 +55,10 @@ class TestInjectTarget:
 class TestRunScan:
     def _make_mock_executor(self, results: list[ExecutionResult]) -> MagicMock:
         executor = MagicMock()
-        executor.execute.side_effect = results
+        queue = iter(results)
+        executor.execute.side_effect = lambda command: (
+            _make_result() if "version" in command else next(queue)
+        )
         return executor
 
     def test_returns_one_result_per_scanner(self) -> None:
@@ -93,7 +96,7 @@ class TestRunScan:
 
         run_scan(config, "myapp:latest", executor)
 
-        executor.execute.assert_called_once_with(["trivy", "image", "myapp:latest"])
+        assert executor.execute.call_args_list[0].args == (["trivy", "image", "myapp:latest"],)
 
     def test_scan_result_preserves_scanner_type(self) -> None:
         config = _make_config([
@@ -129,7 +132,7 @@ class TestRunScan:
         results = run_scan(config, ".", executor)
 
         assert len(results) == 2
-        assert executor.execute.call_count == 2
+        assert [c.args[0][0] for c in executor.execute.call_args_list[:2]] == ["semgrep", "trivy"]
 
     def test_execution_result_is_passed_through(self) -> None:
         execution = _make_result(stdout="findings", exit_code=1)
@@ -141,6 +144,29 @@ class TestRunScan:
         results = run_scan(config, ".", executor)
 
         assert results[0].result is execution
+
+    @pytest.mark.parametrize("cache", [[], ["--cache-dir", "/c"], ["--cache-dir=/c"]])
+    def test_trivy_is_asked_about_its_database_after_the_scan(self, cache: list[str]) -> None:
+        """After, because the scan downloads the data. The same cache folder, or it is another."""
+        command = ["/opt/trivy", "fs", *cache, "{target}"]
+        config = _make_config([ScannerConfig(name="trivy", command=command, type=ScannerType.SCA)])
+        executor = MagicMock()
+        executor.execute.side_effect = [_make_result("report"), _make_result("age")]
+
+        (result,) = run_scan(config, "app", executor)
+
+        assert executor.execute.call_args_list[1].args[0] == [
+            "/opt/trivy", "version", "--format", "json", *cache
+        ]
+        assert result.database == b"age"
+        assert result.result.stdout == "report"
+
+    def test_other_scanners_have_no_database(self) -> None:
+        config = _make_config([
+            ScannerConfig(name="syft", command=["syft", "{target}"], type=ScannerType.SBOM),
+        ])
+        (result,) = run_scan(config, "app", self._make_mock_executor([_make_result()]))
+        assert result.database is None
 
     @pytest.mark.parametrize("name", [".checkov.yaml", ".checkov.yml"])
     def test_checkov_is_not_started_on_a_target_that_would_configure_it(
