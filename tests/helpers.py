@@ -17,6 +17,7 @@ def make_inventory(*unpinned: str, pinned: tuple[str, ...] = (), **sources: int)
         dependency_files=tuple(DependencyFile(path=p, pinned=ok) for p, ok in sorted(files)),
         source_files={f".{suffix}": n for suffix, n in sources.items()},
         skipped=(),
+        out_of_reach=(),
     )
 
 

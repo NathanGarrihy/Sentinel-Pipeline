@@ -244,6 +244,23 @@ def test_folders_left_out_are_named(tmp_path: Path) -> None:
     assert inventory.skipped == ("web/node_modules",)
 
 
+def test_folders_that_trivy_never_enters_are_named(tmp_path: Path) -> None:
+    for name in ("dev/a/b.txt", "src/proc/c.txt", "development/d.txt"):
+        (tmp_path / name).parent.mkdir(parents=True)
+        (tmp_path / name).write_text("x")
+    (tmp_path / "sys").mkdir()  # empty, so nothing to miss
+    (tmp_path / "proc").write_text("a file, not a folder")
+    assert take_inventory(str(tmp_path)).out_of_reach == ("dev",)
+
+
+def test_the_starter_of_the_build_tool_is_not_a_dependency(tmp_path: Path) -> None:
+    for folder in ("app/gradle/wrapper", "lib"):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "gradle-wrapper.jar").write_bytes(b"PK")
+    declared = take_inventory(str(tmp_path)).dependency_files
+    assert [(f.path, f.pinned) for f in declared] == [("lib/gradle-wrapper.jar", False)]
+
+
 def test_source_files_are_counted(tmp_path: Path) -> None:
     for name in ("a.py", "b/c.PY", "d.java", "README.md"):
         _write(tmp_path, name)

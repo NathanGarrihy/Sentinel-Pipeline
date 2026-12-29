@@ -4,9 +4,9 @@ This module is the policy enforcement heart of Sentinel. For each scanner, `judg
   1. Routes the scanner's stdout through the appropriate parser.
   2. Drops findings below the policy's threshold (they are still counted).
   3. Sets aside findings that a named person or a trusted VEX statement has accepted.
-  4. Adds a finding for each file whose declared dependencies no scanner read, and one if a
-     code scanner read no file at all. Notes what else was left out. A person can accept such
-     a finding like any other.
+  4. Adds a finding for each file whose declared dependencies no scanner read, for each folder
+     that the scanner never enters, and one if a code scanner read no file at all. Notes what
+     else was left out. A person can accept such a finding like any other.
   5. Adds a finding if the vulnerability data was older than the policy allows.
   6. Decides: broken scan or anything left → FAIL, only accepted ones → WARNING_ACCEPTED,
      nothing over the threshold → PASS.
@@ -47,6 +47,7 @@ _PARSERS: dict[str, ScannerParser] = {
 
 
 UNSCANNED = "unscanned-dependencies"
+UNSCANNED_FOLDER = "unscanned-folder"
 UNSCANNED_SOURCE = "unscanned-source"
 STALE_DATABASE = "stale-vulnerability-data"
 
@@ -194,8 +195,15 @@ def _gaps(
         )
     if inventory.skipped:
         notes.append(f"folders not searched for them: {_listing(inventory.skipped, 10)}")
+    if inventory.out_of_reach:
+        notes.append(
+            f"folders that the scanner never enters: {', '.join(inventory.out_of_reach)}. "
+            "Rename them"
+        )
     # UNKNOWN always blocks: nobody can rate what nobody looked at.
-    return [Finding(id=UNSCANNED, severity=Severity.UNKNOWN, package=p) for p in unread], notes
+    gaps = [(UNSCANNED, path) for path in unread]
+    gaps += [(UNSCANNED_FOLDER, folder) for folder in inventory.out_of_reach]
+    return [Finding(id=id_, severity=Severity.UNKNOWN, package=p) for id_, p in gaps], notes
 
 
 def _relative_to(target: str, finding: Finding) -> Finding:

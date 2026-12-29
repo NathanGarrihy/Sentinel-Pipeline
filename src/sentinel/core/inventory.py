@@ -25,6 +25,9 @@ from sentinel.models.inventory import DependencyFile, Inventory
 
 # Installed copies of dependencies, not declarations of them.
 _SKIPPED_FOLDERS = {"node_modules", ".venv"}
+# Trivy leaves these out at the top of any folder it scans, because it takes the folder for a
+# whole file system. It doesn't say so, and no option changes it.
+_OUT_OF_REACH = {"dev", "proc", "sys"}
 _INSTALLED_BY_COMPOSER = "vendor/composer/installed.json"
 
 _SOURCE_SUFFIXES = {
@@ -39,10 +42,13 @@ def take_inventory(target: str) -> Inventory:
     """List what the target declares. Links are not followed, as in `tree_digest`."""
     root = Path(target)
     if not root.is_dir():
-        return Inventory(kind="other", dependency_files=(), source_files={}, skipped=())
+        return Inventory(
+            kind="other", dependency_files=(), source_files={}, skipped=(), out_of_reach=()
+        )
     declared: list[DependencyFile] = []
     sources: Counter[str] = Counter()
     skipped: list[str] = []
+    out_of_reach: set[str] = set()
     dotnet_shared: list[Path] = []
     for folder, subfolders, names in os.walk(root, onerror=_raise):
         here = Path(folder)
@@ -56,6 +62,8 @@ def take_inventory(target: str) -> Inventory:
         for name in installed.intersection(subfolders):
             subfolders.remove(name)
             skipped.append(_relative(here / name, root))
+        if names and here != root:
+            out_of_reach |= _OUT_OF_REACH.intersection(here.relative_to(root).parts[:1])
         for name in names:
             path = here / name
             suffix = path.suffix.lower()
@@ -74,6 +82,7 @@ def take_inventory(target: str) -> Inventory:
         dependency_files=tuple(sorted(declared, key=lambda file: file.path)),
         source_files=dict(sorted(sources.items())),
         skipped=tuple(sorted(skipped)),
+        out_of_reach=tuple(sorted(out_of_reach)),
     )
 
 
@@ -105,6 +114,8 @@ def _examine(path: Path, check: _Check) -> tuple[bool, bool]:
 
 
 def _declaration_check(path: Path) -> _Check | None:
+    if path.suffix.lower() in _PACKAGES:
+        return None if path.as_posix().endswith(_BUILD_TOOLS) else _never_opened
     if _is_requirements(path.name, path.parent.name):
         return _requirements
     return _CHECKS.get(_kind_of(path.name))
@@ -216,6 +227,16 @@ def _mentions(pattern: str) -> _Check:
 def _conda(text: str) -> tuple[bool, bool]:
     """Trivy lists these packages but has no vulnerability data for them, so never "read"."""
     return re.search(_YAML_DEPENDENCIES, text, re.MULTILINE) is not None, False
+
+
+# Finished packages. `trivy fs` doesn't open them: it expects a lock file to name them.
+_PACKAGES = {".jar", ".war", ".ear", ".aar", ".whl", ".egg", ".nupkg", ".gem"}
+# Nearly every Gradle or Maven project commits one of these. They start the build tool.
+_BUILD_TOOLS = ("/gradle/wrapper/gradle-wrapper.jar", "/.mvn/wrapper/maven-wrapper.jar")
+
+
+def _never_opened(text: str) -> tuple[bool, bool]:
+    return True, False
 
 
 def _always(text: str) -> tuple[bool, bool]:
