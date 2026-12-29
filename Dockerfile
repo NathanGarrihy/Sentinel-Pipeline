@@ -61,8 +61,10 @@ RUN ln -s /opt/semgrep/bin/semgrep /opt/checkov/bin/checkov /opt/sentinel/bin/se
 # The policy that judges if no other one is mounted over it. Never the one in /code.
 WORKDIR /policy
 COPY sentinel.yaml .semgrep.yml .trivy-secrets.yml ./
-# Trivy keeps its vulnerability database here. It is fetched at scan time, so that it is current.
-ENV HOME=/cache
+# Trivy keeps its vulnerability database in /cache. It is fetched at scan time, so that it is
+# current. HOME is elsewhere, because semgrep writes a settings file there that no other user can
+# read: in a volume that two users share, it would crash for the second.
+ENV HOME=/tmp TRIVY_CACHE_DIR=/cache/trivy
 USER 65532:65532
 HEALTHCHECK NONE
 ENTRYPOINT ["sentinel"]

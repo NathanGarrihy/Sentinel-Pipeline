@@ -97,7 +97,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
 ```
 
 * **The policy is this repository's**, unless you mount your own folder with `-v /path/to/policy:/policy:ro`. A policy inside `/code` is never used.
-* **Scan a clean checkout**, without `.venv` or `node_modules`. A scanner that takes longer than its `timeout_seconds` (5 minutes unless set) is stopped, and that is a FAIL. The first scan also downloads Trivy's vulnerability database (150 MB, kept in `sentinel-cache`).
+* **Scan a clean checkout**, without `.venv` or `node_modules`. A scanner that takes longer than its `timeout_seconds` (5 minutes unless set) is stopped, and that is a FAIL. The first scan also downloads Trivy's vulnerability database (150 MB, kept in `sentinel-cache`). Use one volume per user: only the user who made the database can update it.
 * **Docker Desktop on Windows** shows every mounted file as executable, so `input_hash` differs from the one CI computes for the same code. Use `verify --target` in the same setup as the scan.
 
 ## Policy

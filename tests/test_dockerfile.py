@@ -53,6 +53,11 @@ def test_base_image_is_pinned_and_the_user_is_not_root() -> None:
     assert re.findall(r"^USER (\d+)", DOCKERFILE, re.MULTILINE)[-1] != "0"
 
 
+def test_only_the_database_is_kept_between_runs() -> None:
+    """Semgrep's settings file in a shared volume stopped every scan by another user."""
+    assert _one(r"^ENV (.+)$", DOCKERFILE) == "HOME=/tmp TRIVY_CACHE_DIR=/cache/trivy"
+
+
 def test_the_whole_policy_is_in_the_image() -> None:
     copied = _one(r"WORKDIR /policy\nCOPY (.+) \./", DOCKERFILE).split()
     assert sorted(copied) == sorted(load_policy(REPO / "sentinel.yaml").files)
