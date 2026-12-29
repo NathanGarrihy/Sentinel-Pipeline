@@ -96,7 +96,10 @@ def _examine(path: Path, check: _Check) -> tuple[bool, bool]:
     if path.is_symlink() or not path.is_file():
         return True, False  # scanners don't follow it either
     try:
-        return check(path.read_text(encoding="utf-8-sig"))
+        text = path.read_text(encoding="utf-8-sig")
+        if "\0" in text:
+            return True, False  # another encoding, such as UTF-16, or not text at all
+        return check(text)
     except (ValueError, TypeError, AttributeError, RecursionError):
         return True, False
 
@@ -212,7 +215,7 @@ def _mentions(pattern: str) -> _Check:
 
 def _conda(text: str) -> tuple[bool, bool]:
     """Trivy lists these packages but has no vulnerability data for them, so never "read"."""
-    return re.search(r"^dependencies\b", text, re.MULTILINE) is not None, False
+    return re.search(_YAML_DEPENDENCIES, text, re.MULTILINE) is not None, False
 
 
 def _always(text: str) -> tuple[bool, bool]:
@@ -220,7 +223,11 @@ def _always(text: str) -> tuple[bool, bool]:
     return True, True
 
 
-_GEMFILE = r"^[ \t]*+(gem|gemspec|eval_gemfile)\b"
+# Looser than the usual form, because these files are programs. "[^#\n]*" leaves comments out.
+_GEMFILE = r"^[^#\n]*\b(gem|gemspec|eval_gemfile)\b"
+# {:name, "1.0"} or [name: "~> 1.0"]. Every project states `elixir: "~> 1.14"`.
+_MIX = r'^[^#\n]*(\{\s*+:["\w]|\b(?!elixir:)\w++:\s*+"\s*+[~<>=])'
+_YAML_DEPENDENCIES = r"^[^#\n]*\bdependencies\b"
 
 _CHECKS: Mapping[str, _Check] = {
     "pyproject.toml": _toml(_pyproject),
@@ -234,15 +241,16 @@ _CHECKS: Mapping[str, _Check] = {
     "go.mod": _always,
     "Cargo.toml": _toml(_cargo),
     ".csproj": _mentions(r"<PackageReference\b"),
+    "paket.dependencies": _mentions(r"^[ \t]*+nuget\b"),  # trivy doesn't read its lock file
     "packages.config": _mentions(r"<package\b"),
     "composer.json": _composer,
     "Gemfile": _mentions(_GEMFILE),
     "gems.rb": _mentions(_GEMFILE),
     ".gemspec": _mentions(r"\badd_(runtime_)?dependency\b"),
-    "pubspec.yaml": _mentions(r"^dependencies\b"),
-    "mix.exs": _mentions(r"^[^#\n]*\{:\w++[ \t]*+,"),
+    "pubspec.yaml": _mentions(_YAML_DEPENDENCIES),
+    "mix.exs": _mentions(_MIX),
     "Package.swift": _mentions(r"\.package\b"),
-    "Podfile": _mentions(r"^[ \t]*+pod\b"),
+    "Podfile": _mentions(r"^[^#\n]*\bpod\b"),
     "build.sbt": _mentions("libraryDependencies"),
     "conanfile.txt": _mentions("requires"),
     "conanfile.py": _mentions("requires"),

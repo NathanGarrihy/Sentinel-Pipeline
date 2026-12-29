@@ -118,7 +118,7 @@ A file that declares dependencies needs one of these beside it, read by Trivy. W
 | Python | `pyproject.toml`, `setup.py`, `setup.cfg`, `Pipfile`, `requirements*.txt` or `.in` | `uv.lock` (or above), `poetry.lock`, `Pipfile.lock`, `pylock.toml`, or `requirements.txt` with every line pinned |
 | npm | `package.json` | the lock file of npm, Yarn, pnpm or Bun (or above) |
 | Java, Scala | `pom.xml`, `build.gradle(.kts)`, `build.sbt` | itself, `gradle.lockfile`, `build.sbt.lock` (or above) |
-| .NET | `*.csproj`, `*.fsproj`, `*.vbproj`, `packages.config` | `packages.lock.json` (set `RestorePackagesWithLockFile`); `packages.config` itself |
+| .NET | `*.csproj`, `*.fsproj`, `*.vbproj`, `packages.config`, `paket.dependencies` | `packages.lock.json` (set `RestorePackagesWithLockFile`); `packages.config` itself; nothing for `paket.dependencies` |
 | Go, Rust | `go.mod`, `Cargo.toml` | itself, `Cargo.lock` (or above) |
 | PHP, Ruby | `composer.json`, `Gemfile`, `gems.rb`, `*.gemspec` | `composer.lock`, `Gemfile.lock` (Trivy doesn't read `gems.locked`) |
 | Dart, Elixir | `pubspec.yaml`, `mix.exs` | `pubspec.lock`, `mix.lock` (or above) |
@@ -130,7 +130,7 @@ A file that declares dependencies needs one of these beside it, read by Trivy. W
 * **A signature says who made the bundle, not that the scan was good.** If the runner or a scanner is compromised, the evidence is too. `verify` can't recompute the exit codes, the time, or (without `--target`) the hash of what was scanned.
 * **An unsigned bundle proves nothing about its origin.** Pull request bundles are unsigned, because code from a branch must not run beside a signing token. Bundles from `main` are signed keyless; verify those with `--issuer https://token.actions.githubusercontent.com` and `--identity https://github.com/<owner>/<repo>/.github/workflows/evidence.yml@refs/heads/main`.
 * **PASS means the scanners found nothing over the threshold.** They miss things, and the rules in `.semgrep.yml` are a small Python set. Code that semgrep can't parse is noted in the record, not blocked.
-* **Unread dependencies are only noticed for the kinds of project in the [table below](#which-lock-files-count)**, only in a folder (not an image), and only if the policy runs an `sca` scanner. Development-only dependencies (`devDependencies`, `dependency-groups`, `require-dev`) are not checked. A lock file that no longer matches the project is not detected, and `node_modules`, `.venv` and a `vendor` folder filled by Composer are not searched.
+* **Unread dependencies are only noticed for the kinds of project in the [table below](#which-lock-files-count)**, only in a folder (not an image), and only if the policy runs an `sca` scanner. Development-only dependencies (`devDependencies`, `dependency-groups`, `require-dev`) are not checked. Dependencies that a project file pulls in from yet another file (an MSBuild `Import`, a Gradle `apply from`) are only noticed if the project file itself names one too. A lock file that no longer matches the project is not detected, and `node_modules`, `.venv` and a `vendor` folder filled by Composer are not searched.
 * **Bundles from an older format** need the Sentinel version that wrote them; `verify` says so.
 * **An accepted code finding covers its rule in the whole file.** A second `eval` in the same file is accepted too.
 * **`author` in a VEX file is only text.** What makes it count is that the file is in the policy folder, which only reviewed changes reach. The statement's product is not checked against yours, only the vulnerable package is.

@@ -140,6 +140,38 @@ def test_a_hostile_line_does_not_stall_the_gate(line: str, tmp_path: Path) -> No
     assert time.perf_counter() - start < 2  # milliseconds; most of a minute if it is quadratic
 
 
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("mix.exs", 'defp deps, do: [{ :phoenix, "~> 1.6" }]'),
+        ("mix.exs", 'defp deps, do: [{:"my-dep", "~> 1.6"}]'),
+        ("mix.exs", 'defp deps, do: [phoenix: "~> 1.6"]'),
+        ("Gemfile", "%w[rack rails].each { |name| gem name }"),
+        ("Podfile", "%w[A B].each { |name| pod name }"),
+        ("pubspec.yaml", "  name: a\n  dependencies:\n    http: any"),
+        ("pubspec.yaml", '{"name": "a", "dependencies": {"http": "any"}}'),
+        ("environment.yml", '{"dependencies": ["openssl=1.1.1"]}'),
+        ("paket.dependencies", "source https://api.nuget.org/v3/index.json\nnuget A.B"),
+    ],
+)
+def test_other_ways_to_write_the_same(tmp_path: Path, name: str, text: str) -> None:
+    _write(tmp_path, name, text)
+    assert list(_found(tmp_path)) == [name]
+
+
+def test_an_unusual_encoding_counts_as_declaring(tmp_path: Path) -> None:
+    """UTF-16 without a mark at the start is also valid UTF-8: every other character is NUL."""
+    text = '<?xml version="1.0" encoding="utf-16"?><PackageReference Include="A" />'
+    (tmp_path / "App.csproj").write_bytes(text.encode("utf-16-le"))
+    assert list(_found(tmp_path)) == ["App.csproj"]
+
+
+def test_an_ordinary_mix_file_declares_nothing(tmp_path: Path) -> None:
+    text = 'def project do\n  [app: :a, version: "0.1.0", elixir: "~> 1.14", deps: deps()]\nend'
+    _write(tmp_path, "mix.exs", text)
+    assert _found(tmp_path) == {}
+
+
 DOTNET = '<Project><PackageReference Include="A" Version="1" /></Project>'
 
 
@@ -177,8 +209,18 @@ def test_packages_that_composer_installed_are_not_declarations(tmp_path: Path) -
         ("Gemfile", "\n" * 100_000 + " " * 100_000 + "x"),
         ("pubspec.yaml", ("dependencies" + " " * 1_000) * 100),
         ("Package.swift", (".package" + " " * 1_000) * 100),
+        ("paket.dependencies", "\n" * 100_000),
+        ("mix.exs", "a: " * 50_000),
+        ("mix.exs", "a:" + "\n" * 100_000),
+        ("mix.exs", "a" * 100_000),
+        ("mix.exs", "{\n" * 50_000),
+        ("Gemfile", "a " * 50_000),
+        ("Podfile", "a " * 50_000),
+        ("environment.yml", "a " * 50_000),
+        ("App.csproj", "<PackageReferenc" * 10_000),
+        ("a.gemspec", "add_" * 25_000),
     ],
-    ids=["openings", "spaces", "lines", "indent", "yaml", "swift"],
+    ids=lambda value: value[:12].strip() or "blank",
 )
 def test_a_hostile_project_file_does_not_stall_the_gate(
     tmp_path: Path, name: str, text: str
