@@ -125,6 +125,38 @@ def test_gate_step_fails_on_anything_but_success() -> None:
                 assert "!= 'success'" in condition
 
 
+def test_a_token_that_can_write_runs_nothing_from_the_repository() -> None:
+    """It could replace the evidence of earlier releases, or push to a branch."""
+    for name, job, workflow in jobs():
+        permissions = job.get("permissions", workflow.get("permissions") or {})
+        assert isinstance(permissions, dict), f"{name} has {permissions}"
+        if permissions.get("contents") != "write":
+            continue
+        assert "id-token" not in permissions, f"{name} can sign as well"
+        for step in job["steps"]:
+            uses = step.get("uses", "")
+            assert not uses.startswith("./") and "actions/checkout" not in uses, name
+            assert not re.search(r"\b(sentinel (scan|verify|report)|pip|python)\b", runs(step))
+
+
+def test_every_signed_bundle_is_kept_even_if_the_gate_said_fail() -> None:
+    """Workflow artifacts are gone after 90 days. What was blocked, and why, is evidence too."""
+    for name, job, workflow in jobs():
+        steps = job["steps"]
+        if on_pull_request(workflow) or not any(SCANS.search(runs(s)) for s in steps):
+            continue
+        keepers = [
+            other
+            for _, other, where in jobs()
+            if where == workflow
+            and name in str(other.get("needs", ""))
+            and any("gh release create" in runs(s) for s in other["steps"])
+        ]
+        assert keepers, name
+        # Without a condition, GitHub skips a job if the one it needs failed
+        assert all("!cancelled()" in str(job.get("if")) for job in keepers)
+
+
 def test_the_signed_bundle_is_checked_against_the_code_and_the_clock() -> None:
     """Otherwise a genuine bundle would do that is about other code, or that is old."""
     commands = [runs(s) for _, job, _ in jobs() for s in job["steps"]]

@@ -71,6 +71,17 @@ Write the bundle outside the scanned folder (`-o`) if you want to use `--target`
 
 For people, `sentinel report evidence.zip -o report.md` writes the same as a readable report: the verdict, each decision with its reason, what blocked, and who accepted what until when. It doesn't check the signature. The workflows show it on the summary page of each run.
 
+### Where the evidence is kept
+Each merge to `main` leaves a release named `evidence-<commit>-<run>` with the signed `evidence.zip`, also if the gate said FAIL. Workflow artifacts would be gone after 90 days; releases stay until somebody deletes them. To check an old one, install Sentinel from the commit its tag points to, which is the version that wrote it:
+
+```bash
+git checkout evidence-<commit>-<run> && pip install .
+sentinel verify evidence.zip --issuer https://token.actions.githubusercontent.com \
+  --identity https://github.com/<owner>/<repo>/.github/workflows/evidence.yml@refs/heads/main
+```
+
+Switch on **Settings → Releases → Enable release immutability** first: it only covers releases made afterwards. Then nobody can change the file or move the tag. An administrator can still delete a whole release, so if you must prove that nothing is missing, also copy the bundles to storage that refuses deletion (such as S3 Object Lock). In a public repository the evidence is public too.
+
 ### With Docker
 The image holds Sentinel, the four scanners and cosign, in the versions CI uses. It is not published; build it yourself (linux/amd64):
 
@@ -96,7 +107,7 @@ Everything is in `sentinel.yaml`; a misspelt key is an error.
 | `scanners[].timeout_seconds` | The scanner is stopped after this long, and that is a FAIL. Default 300. Trivy has a limit of its own, also 5 minutes: to give it longer, add `--timeout 15m` to its command too |
 | `policy.fail_on` | Lowest severity that blocks, per scanner type. Default `high`. Unknown severity always blocks |
 | `policy.accepted_risks` | See above. All five fields are mandatory |
-| `policy.max_database_age_days` | Blocks if Trivy's vulnerability data is older than this many days, or of unknown age (`stale-vulnerability-data`). Not set: the date is only noted in the record |
+| `policy.max_database_age_days` | Blocks if Trivy's vulnerability data is older than this many days, or of unknown age (`stale-vulnerability-data`). Not set: the date is only noted in the record. This repository uses 7 |
 | `policy.vex.files`, `trusted_authors` | OpenVEX 0.2.0 documents, and whose statements count. Only `not_affected`, with a justification, for the exact package version |
 | `policy.vex.require_proof` | Also demand the evidence file that the statement names by hash (`proveit:evidence-sha256=…`, `proveit:approved-by=…`). It goes into the bundle |
 
