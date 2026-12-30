@@ -137,3 +137,21 @@ def test_code_in_a_language_without_rules_is_on_the_record(gate: Gate) -> None:
     assert not outcome.blocked
     (record,) = outcome.pdrs().values()
     assert "not checked by any rule: 1 .java" in record["notes"]
+
+
+def test_code_hidden_behind_a_byte_order_mark_blocks(gate: Gate) -> None:
+    """Seen with semgrep 1.157.0 and 1.190.0: eval(x) right after the mark is not reported, and
+    neither is an error. Python runs it."""
+    gate.configure("semgrep")
+    (gate.project / "app.py").write_bytes(b"\xef\xbb\xbfeval(x)\n")
+    outcome = gate.scan()
+    assert outcome.blocked and not outcome.crashed
+    assert "byte-order-mark in app.py" in outcome.output
+    bundle = str(outcome.bundle)
+    assert gate.run("verify", bundle, "--target", ".").returncode == 3  # sound, but unsigned
+    risk = {"id": "byte-order-mark", "package": "app.py", "reason": "r", "approver": "Jane"}
+    gate.configure("semgrep", policy={"accepted_risks": [{**risk, "expires": "2999-01-01"}]})
+    assert not gate.scan().blocked
+    gate.configure("semgrep")
+    (gate.project / "app.py").write_bytes(b"eval(x)\n")
+    assert not gate.scan().blocked  # the fake scanner finds nothing, and now nothing is hidden

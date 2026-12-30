@@ -30,6 +30,7 @@ class Inventory(BaseModel):
         source_files: Number of source files per extension (".py").
         skipped: Folders that were not looked into.
         out_of_reach: Folders holding files that the dependency and secret scanner never opens.
+        marked: Python files that start with a byte order mark, which can hide code from semgrep.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -39,3 +40,4 @@ class Inventory(BaseModel):
     source_files: dict[str, int]
     skipped: tuple[str, ...]
     out_of_reach: tuple[str, ...]
+    marked: tuple[str, ...]

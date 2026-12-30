@@ -15,6 +15,7 @@ Not counted: dependencies that are only for development (npm "devDependencies", 
 "dev_dependencies"). Trivy leaves most of those out by design.
 """
 
+import codecs
 import json
 import os
 import re
@@ -40,6 +41,8 @@ _SOURCE_SUFFIXES = {
     ".py", ".r", ".rb", ".rs", ".scala", ".sh", ".sol", ".sql", ".swift", ".ts", ".tsx", ".vb",
     ".vue",
 }
+# Those that semgrep reads as Python
+_PYTHON_SUFFIXES = {".py", ".pyi"}
 
 
 def take_inventory(target: str) -> Inventory:
@@ -47,7 +50,12 @@ def take_inventory(target: str) -> Inventory:
     root = Path(target)
     if not root.is_dir():
         return Inventory(
-            kind="other", dependency_files=(), source_files={}, skipped=(), out_of_reach=()
+            kind="other",
+            dependency_files=(),
+            source_files={},
+            skipped=(),
+            out_of_reach=(),
+            marked=(),
         )
     declared: list[DependencyFile] = []
     sources: Counter[str] = Counter()
@@ -92,7 +100,34 @@ def take_inventory(target: str) -> Inventory:
         source_files=dict(sorted(sources.items())),
         skipped=tuple(sorted(skipped)),
         out_of_reach=tuple(sorted(out_of_reach)),
+        marked=_marked_python(root),
     )
+
+
+def _marked_python(root: Path) -> tuple[str, ...]:
+    """Python files that start with a UTF-8 byte order mark. Python itself ignores the mark.
+
+    Semgrep takes it for a part of the first name. Seen with 1.157.0 and 1.190.0: `eval(x)` right
+    after it is not found, and there is no error. Of the other languages tried, none had this.
+    Files that begin with something else, such as a comment, are read well, but telling them apart
+    would mean to know how semgrep reads Python. Folders of installed packages are looked into,
+    because semgrep reads those as well.
+    """
+    marked = []
+    for folder, subfolders, names in os.walk(root, onerror=_raise):
+        here = Path(folder)
+        if here == root and ".git" in subfolders:
+            subfolders.remove(".git")
+        for name in names:
+            path = here / name
+            if path.suffix.lower() not in _PYTHON_SUFFIXES:
+                continue
+            if path.is_symlink() or not path.is_file():
+                continue  # reading a pipe could hang
+            with path.open("rb") as stream:
+                if stream.read(len(codecs.BOM_UTF8)) == codecs.BOM_UTF8:
+                    marked.append(_relative(path, root))
+    return tuple(sorted(marked))
 
 
 def _raise(error: OSError) -> None:

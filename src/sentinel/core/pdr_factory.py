@@ -5,8 +5,9 @@ This module is the policy enforcement heart of Sentinel. For each scanner, `judg
   2. Drops findings below the policy's threshold (they are still counted).
   3. Sets aside findings that a named person or a trusted VEX statement has accepted.
   4. Adds a finding for each file whose declared dependencies no scanner read, for each folder
-     that the scanner never enters, and one if a code scanner read no file at all. Notes what
-     else was left out. A person can accept such a finding like any other.
+     that the scanner never enters, for each Python file with a byte order mark, and one if a
+     code scanner read no file at all. Notes what else was left out. A person can accept such
+     a finding like any other.
   5. Adds a finding if the vulnerability data was older than the policy allows.
   6. Decides: broken scan or anything left → FAIL, only accepted ones → WARNING_ACCEPTED,
      nothing over the threshold → PASS.
@@ -49,6 +50,7 @@ _PARSERS: dict[str, ScannerParser] = {
 UNSCANNED = "unscanned-dependencies"
 UNSCANNED_FOLDER = "unscanned-folder"
 UNSCANNED_SOURCE = "unscanned-source"
+BYTE_ORDER_MARK = "byte-order-mark"
 STALE_DATABASE = "stale-vulnerability-data"
 
 
@@ -170,15 +172,21 @@ def _gaps(
     """What this kind of scanner should have read but didn't: (findings, notes)."""
     read = parsed.files_read
     if kind is ScannerType.SAST:
+        notes = []
+        gaps = [(BYTE_ORDER_MARK, path) for path in inventory.marked]
+        if gaps:
+            notes.append(
+                f"start with a byte order mark, which can hide the first statement from the "
+                f"scanner: {_listing(inventory.marked, 10)}. Save them as UTF-8 without it"
+            )
         missed = unchecked_sources(inventory, read or {})
-        if not missed:
-            return [], []
-        notes = [f"not checked by any rule: {', '.join(missed)}"]
-        if read:
-            return [], notes
+        if missed:
+            notes.append(f"not checked by any rule: {', '.join(missed)}")
         # Either no rule fits this code, or the scanner looked in the wrong place. Its report
         # is the same for both, so a person has to say which. "." is the whole target.
-        return [Finding(id=UNSCANNED_SOURCE, severity=Severity.UNKNOWN, package=".")], notes
+        if missed and not read:
+            gaps.append((UNSCANNED_SOURCE, "."))
+        return _unrated(gaps), notes
     if kind is not ScannerType.SCA:
         return [], []
     if inventory.kind != "folder":
@@ -206,10 +214,14 @@ def _gaps(
             f"folders that the scanner never enters: {', '.join(inventory.out_of_reach)}. "
             "Rename them"
         )
-    # UNKNOWN always blocks: nobody can rate what nobody looked at.
     gaps = [(UNSCANNED, path) for path in unread]
     gaps += [(UNSCANNED_FOLDER, folder) for folder in inventory.out_of_reach]
-    return [Finding(id=id_, severity=Severity.UNKNOWN, package=p) for id_, p in gaps], notes
+    return _unrated(gaps), notes
+
+
+def _unrated(gaps: Iterable[tuple[str, str]]) -> list[Finding]:
+    """UNKNOWN always blocks: nobody can rate what nobody looked at."""
+    return [Finding(id=id_, severity=Severity.UNKNOWN, package=place) for id_, place in gaps]
 
 
 def _relative_to(target: str, finding: Finding) -> Finding:

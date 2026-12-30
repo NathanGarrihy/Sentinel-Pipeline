@@ -204,6 +204,22 @@ accepted_risks:
         # Without source code, there was nothing to read.
         assert judge(result, policy, make_inventory(), TODAY).decision == Decision.PASS
 
+    def test_a_byte_order_mark_blocks_the_code_scanner_only(self) -> None:
+        report = '{"results": [], "paths": {"scanned": ["/src/a.py"]}}'
+        inventory = make_inventory(marked=("a.py",), py=1)
+        policy = make_policy("fail_on: {sast: critical}", scanners=("semgrep", "syft"))
+        judgement = judge(make_scan_result("semgrep", report), policy, inventory, TODAY)
+        assert judgement.decision == Decision.FAIL
+        assert "byte-order-mark in a.py" in judgement.reason
+        sbom = make_scan_result("syft", '{"artifacts": []}')
+        assert judge(sbom, policy, inventory, TODAY).decision == Decision.PASS
+
+    def test_a_byte_order_mark_does_not_replace_the_other_gap(self) -> None:
+        result = make_scan_result("semgrep", '{"results": [], "paths": {"scanned": []}}')
+        inventory = make_inventory(marked=("a.py",), py=1)
+        judgement = judge(result, make_policy(), inventory, TODAY)
+        assert [f.id for f in judgement.over_threshold] == ["byte-order-mark", "unscanned-source"]
+
     def test_code_without_rules_can_be_accepted_for_a_while(self) -> None:
         rules = """
 accepted_risks:

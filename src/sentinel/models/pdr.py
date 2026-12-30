@@ -11,7 +11,7 @@ class Decision(StrEnum):
     WARNING_ACCEPTED = "WARNING_ACCEPTED"
 
 
-PDR_SCHEMA_VERSION = "4"
+PDR_SCHEMA_VERSION = "5"
 
 
 class PolicyDecisionRecord(BaseModel):
