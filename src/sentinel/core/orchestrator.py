@@ -6,6 +6,7 @@ are deferred to the PDR factory (Rule B). A non-zero exit code never aborts the 
 """
 
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 from sentinel.core.config import SentinelConfig
@@ -17,6 +18,54 @@ from sentinel.models.scan_result import ScanResult
 # can skip checks and even make it import Python from the folder being judged, so it is not
 # started at all. (Trivy and semgrep have flags for this; see sentinel.yaml.)
 _UNSAFE_SETTINGS = {"checkov": (".checkov.yaml", ".checkov.yml")}
+
+
+# What to ask a scanner for the date of its vulnerability data, which its report leaves out.
+# It is asked after the scan, because the scan may first fetch newer data.
+_DATABASE_QUERIES = {"trivy": ["version", "--format", "json"]}
+
+
+# Every option of these tools can also be set by a variable, for example TRIVY_SEVERITY. The
+# record shows the command only, so a scan weakened that way would look complete.
+_SETTINGS = ("TRIVY_", "SEMGREP_", "SYFT_", "CHECKOV_", "CKV_")
+# These say where to fetch or keep things, or who is asking, not what to look for.
+_HARMLESS_SETTINGS = {
+    "TRIVY_CACHE_DIR", "TRIVY_DB_REPOSITORY", "TRIVY_JAVA_DB_REPOSITORY", "TRIVY_USERNAME",
+    "TRIVY_PASSWORD", "TRIVY_REGISTRY_TOKEN", "SEMGREP_APP_TOKEN",
+}
+# What a workflow signs with. Scanners have no use for it.
+_SIGNING_SECRETS = ("ACTIONS_ID_TOKEN_REQUEST_", "SIGSTORE_ID_TOKEN", "COSIGN_")
+
+
+def scanner_environment(environment: Mapping[str, str]) -> tuple[dict[str, str], list[str]]:
+    """The environment to run scanners in: (variables, names of the settings left out)."""
+    settings = [
+        name
+        for name in environment
+        if name.upper().startswith(_SETTINGS) and name.upper() not in _HARMLESS_SETTINGS
+    ]
+    kept = {
+        name: value
+        for name, value in environment.items()
+        if name not in settings and not name.upper().startswith(_SIGNING_SECRETS)
+    }
+    return kept, sorted(settings)
+
+
+def has_database(scanner_name: str) -> bool:
+    """True if a bundle must say how old this scanner's vulnerability data was."""
+    return scanner_name in _DATABASE_QUERIES
+
+
+def _database_query(command: list[str], scanner_name: str) -> list[str]:
+    """The query, for the same database that the scan used."""
+    query = [command[0], *_DATABASE_QUERIES[scanner_name]]
+    for position, argument in enumerate(command):
+        if argument == "--cache-dir":
+            query += command[position : position + 2]
+        elif argument.startswith("--cache-dir="):
+            query.append(argument)
+    return query
 
 
 def inject_target(command: list[str], target: str) -> list[str]:
@@ -59,7 +108,13 @@ def run_scan(
     for scanner in config.scanners:
         command = inject_target(scanner.command, target)
 
-        execution_result = _refuse(scanner.name, target) or executor.execute(command)
+        execution_result = _refuse(scanner.name, target) or executor.execute(
+            command, timeout=scanner.timeout_seconds
+        )
+
+        database = None
+        if has_database(scanner.name):
+            database = executor.execute(_database_query(command, scanner.name)).stdout_bytes
 
         results.append(
             ScanResult(
@@ -68,6 +123,7 @@ def run_scan(
                 command=tuple(command),
                 target=target,
                 result=execution_result,
+                database=database,
             )
         )
 

@@ -4,6 +4,7 @@ from typing import Annotated
 import typer
 
 from sentinel.cli.common import fail
+from sentinel.cli.report import report
 from sentinel.cli.scan import scan
 from sentinel.cli.verify import verify
 from sentinel.cli.verify_env import verify_env
@@ -47,6 +48,7 @@ def _callback(
 
 app.command("scan")(scan)
 app.command("verify")(verify)
+app.command("report")(report)
 app.command("verify-env")(verify_env)
 
 if __name__ == "__main__":

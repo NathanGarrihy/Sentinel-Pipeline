@@ -4,10 +4,11 @@ This module is the policy enforcement heart of Sentinel. For each scanner, `judg
   1. Routes the scanner's stdout through the appropriate parser.
   2. Drops findings below the policy's threshold (they are still counted).
   3. Sets aside findings that a named person or a trusted VEX statement has accepted.
-  4. Adds a finding for each file whose declared dependencies no scanner read, and one if a
-     code scanner read no file at all. Notes what else was left out. A person can accept such
-     a finding like any other.
-  5. Decides: broken scan or anything left → FAIL, only accepted ones → WARNING_ACCEPTED,
+  4. Adds a finding for each file whose declared dependencies no scanner read, for each folder
+     that the scanner never enters, and one if a code scanner read no file at all. Notes what
+     else was left out. A person can accept such a finding like any other.
+  5. Adds a finding if the vulnerability data was older than the policy allows.
+  6. Decides: broken scan or anything left → FAIL, only accepted ones → WARNING_ACCEPTED,
      nothing over the threshold → PASS.
 
 `judge` uses nothing but its arguments, so `sentinel verify` can run it again on the files in
@@ -21,12 +22,12 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
 from sentinel.core.config import AcceptedRisk, ScannerType
-from sentinel.core.inventory import unchecked_sources, unread_dependencies
+from sentinel.core.inventory import compare_dependencies, unchecked_sources
 from sentinel.core.parsers.base import ParsedOutput, ScannerParser, clean
 from sentinel.core.parsers.checkov import CheckovParser
 from sentinel.core.parsers.semgrep import SemgrepParser
 from sentinel.core.parsers.syft import SyftParser
-from sentinel.core.parsers.trivy import TrivyParser
+from sentinel.core.parsers.trivy import TrivyParser, database_date
 from sentinel.core.policy import Policy
 from sentinel.core.vex import find_acceptance
 from sentinel.models.finding import AcceptedFinding, Finding, Severity
@@ -46,7 +47,9 @@ _PARSERS: dict[str, ScannerParser] = {
 
 
 UNSCANNED = "unscanned-dependencies"
+UNSCANNED_FOLDER = "unscanned-folder"
 UNSCANNED_SOURCE = "unscanned-source"
+STALE_DATABASE = "stale-vulnerability-data"
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +63,7 @@ class Judgement:
     accepted: tuple[AcceptedFinding, ...] = ()
     notes: tuple[str, ...] = ()
     tool_version: str | None = None
+    database_date: datetime | None = None
 
 
 def judge(
@@ -86,6 +90,13 @@ def judge(
     accepted: list[AcceptedFinding] = []
     notes = list(parsed.notes)
     gaps, gap_notes = _gaps(scan_result.scanner_type, parsed, inventory)
+    made = None
+    if scan_result.database is not None:
+        made = database_date(scan_result.database)
+        max_age = policy.config.policy.max_database_age_days
+        too_old, note = _database_age(scan_result.scanner_name, made, max_age, today)
+        gaps += too_old
+        gap_notes.append(note)
     findings = (*parsed.findings, *gaps)
     for reported in findings:
         if not reported.severity.reaches(threshold):
@@ -117,7 +128,29 @@ def judge(
         accepted=tuple(accepted),
         notes=tuple(notes),
         tool_version=parsed.tool_version,
+        database_date=made,
     )
+
+
+def _database_age(
+    scanner_name: str, made: datetime | None, max_age_days: int | None, today: date
+) -> tuple[list[Finding], str]:
+    """Judge the age of the vulnerability data: (findings, note).
+
+    A scanner finds nothing about flaws that were published after its data was made.
+    """
+    if made is None:
+        note = "the scanner did not say how old its vulnerability data is"
+        fresh = False
+    else:
+        day = made.astimezone(UTC).date()
+        note = f"vulnerability data of {day}"
+        # Data of tomorrow can come from a clock that is a little ahead. Later is nonsense.
+        fresh = -1 <= (today - day).days <= (max_age_days or 0)
+    if max_age_days is None or fresh:
+        return [], note
+    note += f", and the policy allows {max_age_days} days"
+    return [Finding(id=STALE_DATABASE, severity=Severity.UNKNOWN, package=scanner_name)], note
 
 
 def _parse(scan_result: ScanResult) -> ParsedOutput:
@@ -151,19 +184,32 @@ def _gaps(
     if inventory.kind != "folder":
         return [], ["the target is not a folder, so nobody looked for unread dependency files"]
 
-    unread, answered_for = unread_dependencies(inventory, read or {})
+    unread, answered_for, missing = compare_dependencies(inventory, read or {}, parsed.packages)
     notes = [f"dependency files read: {_listing(read, 10) if read else 'none'}"]
     if answered_for:
         notes.append(f"not read, a lock file answers for them: {_listing(answered_for, 10)}")
     if unread:
         notes.append(
             f"declared dependencies that were not, or not fully, read: {_listing(unread, 10)}. "
-            "Add a lock file, or pin every version"
+            "Add a lock file or pin every version, and don't commit packages themselves"
+        )
+    for path, packages in missing.items():
+        notes.append(
+            f"{path} declares packages that the scanner did not see in the lock file: "
+            f"{_listing(packages, 10)}. Update the lock file; if it is up to date, the scanner "
+            "left them out"
         )
     if inventory.skipped:
         notes.append(f"folders not searched for them: {_listing(inventory.skipped, 10)}")
+    if inventory.out_of_reach:
+        notes.append(
+            f"folders that the scanner never enters: {', '.join(inventory.out_of_reach)}. "
+            "Rename them"
+        )
     # UNKNOWN always blocks: nobody can rate what nobody looked at.
-    return [Finding(id=UNSCANNED, severity=Severity.UNKNOWN, package=p) for p in unread], notes
+    gaps = [(UNSCANNED, path) for path in unread]
+    gaps += [(UNSCANNED_FOLDER, folder) for folder in inventory.out_of_reach]
+    return [Finding(id=id_, severity=Severity.UNKNOWN, package=p) for id_, p in gaps], notes
 
 
 def _relative_to(target: str, finding: Finding) -> Finding:
@@ -235,6 +281,7 @@ def build_pdr(
         tool_version=judgement.tool_version,
         command=scan_result.command,
         exit_code=result.exit_code,
+        database_date=judgement.database_date,
         target=scan_result.target,
         input_hash=input_hash,
         input_hash_kind=kind,

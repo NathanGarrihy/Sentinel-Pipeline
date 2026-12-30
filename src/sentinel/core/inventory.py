@@ -6,8 +6,13 @@ inventory of the target, before the scan, and compares it with what the scanners
 The files come from the code being judged. They are only parsed as data, and one that can't be
 parsed counts as declaring dependencies: at worst that blocks a release that was fine.
 
+A lock file only answers for a declaration if it has the declared packages. It may be out of
+date, and trivy leaves packages out even of a good one, without saying so. Seen with 0.69.3: what
+only a member of a uv workspace needs, extras of Poetry 2, renamed crates.
+
 Not counted: dependencies that are only for development (npm "devDependencies", Python
-"dependency-groups"). Trivy leaves those out by design.
+"dependency-groups" and extras called "dev" or "test", Composer "require-dev", Dart
+"dev_dependencies"). Trivy leaves most of those out by design.
 """
 
 import json
@@ -17,13 +22,17 @@ import tomllib
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from sentinel.core.parsers.base import clean
 from sentinel.models.inventory import DependencyFile, Inventory
 
 # Installed copies of dependencies, not declarations of them.
 _SKIPPED_FOLDERS = {"node_modules", ".venv"}
+# Trivy leaves these out at the top of any folder it scans, because it takes the folder for a
+# whole file system. It doesn't say so, and no option changes it.
+_OUT_OF_REACH = {"dev", "proc", "sys"}
+_INSTALLED_BY_COMPOSER = "vendor/composer/installed.json"
 
 _SOURCE_SUFFIXES = {
     ".bash", ".c", ".cc", ".cjs", ".clj", ".cpp", ".cs", ".dart", ".ex", ".exs", ".go", ".h",
@@ -37,17 +46,28 @@ def take_inventory(target: str) -> Inventory:
     """List what the target declares. Links are not followed, as in `tree_digest`."""
     root = Path(target)
     if not root.is_dir():
-        return Inventory(kind="other", dependency_files=(), source_files={}, skipped=())
+        return Inventory(
+            kind="other", dependency_files=(), source_files={}, skipped=(), out_of_reach=()
+        )
     declared: list[DependencyFile] = []
     sources: Counter[str] = Counter()
     skipped: list[str] = []
+    out_of_reach: set[str] = set()
+    dotnet_shared: list[Path] = []
     for folder, subfolders, names in os.walk(root, onerror=_raise):
         here = Path(folder)
         if here == root and ".git" in subfolders:
             subfolders.remove(".git")
-        for name in _SKIPPED_FOLDERS.intersection(subfolders):
+        installed = set(_SKIPPED_FOLDERS)
+        if (here / _INSTALLED_BY_COMPOSER).is_file():
+            installed.add("vendor")
+        if any(_adds_to_projects(here / name) for name in names):
+            dotnet_shared.append(here)
+        for name in installed.intersection(subfolders):
             subfolders.remove(name)
             skipped.append(_relative(here / name, root))
+        if names and here != root:
+            out_of_reach |= _OUT_OF_REACH.intersection(here.relative_to(root).parts[:1])
         for name in names:
             path = here / name
             suffix = path.suffix.lower()
@@ -56,14 +76,22 @@ def take_inventory(target: str) -> Inventory:
             check = _declaration_check(path)
             if check is None:
                 continue
-            declares, pinned = _examine(path, check)
+            declares, pinned, names_in_it = _examine(path, check)
+            if path.suffix.lower() in _DOTNET_PROJECTS:
+                declares = declares or any(here.is_relative_to(above) for above in dotnet_shared)
             if declares:
-                declared.append(DependencyFile(path=_relative(path, root), pinned=pinned))
+                packages = {_comparable(clean(package), name) for package in names_in_it}
+                declared.append(
+                    DependencyFile(
+                        path=_relative(path, root), pinned=pinned, names=tuple(sorted(packages))
+                    )
+                )
     return Inventory(
         kind="folder",
         dependency_files=tuple(sorted(declared, key=lambda file: file.path)),
         source_files=dict(sorted(sources.items())),
         skipped=tuple(sorted(skipped)),
+        out_of_reach=tuple(sorted(out_of_reach)),
     )
 
 
@@ -78,28 +106,65 @@ def _relative(path: Path, root: Path) -> str:
 
 # ---- Does this file declare dependencies? ------------------------------------------------------
 
-# Returns (declares any, all of it is pinned).
-_Check = Callable[[str], tuple[bool, bool]]
+class _Declared(NamedTuple):
+    any: bool
+    pinned: bool = True
+    names: Iterable[str] = ()  # those that can be told; empty if none can
 
 
-def _examine(path: Path, check: _Check) -> tuple[bool, bool]:
+_Check = Callable[[str], _Declared]
+
+
+def _examine(path: Path, check: _Check) -> _Declared:
     if path.is_symlink() or not path.is_file():
-        return True, False  # scanners don't follow it either
+        return _Declared(True, False)  # scanners don't follow it either
     try:
-        return check(path.read_text(encoding="utf-8-sig"))
+        text = path.read_text(encoding="utf-8-sig")
+        if "\0" in text:
+            return _Declared(True, False)  # another encoding, such as UTF-16, or not text at all
+        return check(text)
     except (ValueError, TypeError, AttributeError, RecursionError):
-        return True, False
+        return _Declared(True, False)
 
 
 def _declaration_check(path: Path) -> _Check | None:
+    if path.suffix.lower() in _PACKAGES:
+        return None if path.as_posix().endswith(_BUILD_TOOLS) else _never_opened
     if _is_requirements(path.name, path.parent.name):
         return _requirements
-    return _CHECKS.get(path.name)
+    return _CHECKS.get(_kind_of(path.name))
+
+
+def _kind_of(name: str) -> str:
+    """The key of a file name in _CHECKS and _LOCKS: some kinds are told by the suffix alone.
+
+    NuGet does not mind the case of a name, but trivy does, and leaves out "Packages.config".
+    """
+    suffix = Path(name).suffix.lower()
+    if suffix in _DOTNET_PROJECTS:
+        return ".csproj"
+    if suffix == ".gemspec":
+        return suffix
+    return "packages.config" if name.lower() == "packages.config" else name
+
+
+_DOTNET_PROJECTS = {".csproj", ".fsproj", ".vbproj"}
+
+
+def _adds_to_projects(path: Path) -> bool:
+    """True for a file that gives packages to every .NET project in its folder and below."""
+    name = path.name.lower()
+    if name in ("directory.build.props", "directory.build.targets"):
+        return _examine(path, _mentions(r"<PackageReference\b")).any
+    return name == "directory.packages.props" and _examine(
+        path, _mentions(r"<GlobalPackageReference\b")
+    ).any
 
 
 def _is_requirements(name: str, folder: str) -> bool:
-    """requirements.txt, requirements-dev.txt, requirements/base.txt"""
-    return name.endswith(".txt") and (name.startswith("requirements") or folder == "requirements")
+    """requirements.txt, requirements-dev.txt, requirements/base.txt, and .in for pip-tools"""
+    in_name = name.startswith("requirements") or folder == "requirements"
+    return in_name and name.endswith((".txt", ".in"))
 
 
 # The only form trivy reads in full: one exact version, maybe with a marker and hashes.
@@ -111,13 +176,24 @@ _PINNED = re.compile(
 )
 
 
-def _requirements(text: str) -> tuple[bool, bool]:
+# How a requirement starts: the name, and then anything that can follow one. A path or an
+# address doesn't fit.
+_NAME = re.compile(r"\s*+([A-Za-z0-9][\w.-]*+)\s*+(?=[\[(<>=!~;@,]|\Z)", re.ASCII)
+
+
+def _names_of(requirements: Iterable[str]) -> set[str]:
+    return {match[1] for match in map(_NAME.match, requirements) if match}
+
+
+def _requirements(text: str) -> _Declared:
     lines = [
         re.sub(r"(^|\s)#.*", "", line).strip()
         for line in re.sub(r"\\\r?\n", " ", text).splitlines()
     ]
     declared = [line for line in lines if line and not _is_harmless_option(line)]
-    return bool(declared), all(_PINNED.fullmatch(line) for line in declared)
+    pinned = all(_PINNED.fullmatch(line) for line in declared)
+    names = _names_of(line.split("--hash")[0] for line in declared)
+    return _Declared(bool(declared), pinned, names)
 
 
 def _is_harmless_option(line: str) -> bool:
@@ -135,55 +211,150 @@ def _is_harmless_option(line: str) -> bool:
     return not re.match(r"-r|--requirement|-e|--editable", line)
 
 
-def _toml(declares: Callable[[dict[str, Any]], object]) -> _Check:
-    return lambda text: (bool(declares(tomllib.loads(text))), True)
+def _toml(check: Callable[[dict[str, Any]], _Declared]) -> _Check:
+    return lambda text: check(tomllib.loads(text))
 
 
-def _pyproject(data: dict[str, Any]) -> bool:
+# By convention not needed to run the program, like the other development-only dependencies.
+_DEVELOPMENT_EXTRAS = {"dev", "develop", "development", "test", "tests", "testing", "doc", "docs",
+                       "lint", "typing"}
+
+
+def _pyproject(data: dict[str, Any]) -> _Declared:
     project = data.get("project", {})
     dynamic = {"dependencies", "optional-dependencies"}.intersection(project.get("dynamic", ()))
-    poetry = data.get("tool", {}).get("poetry", {}).get("dependencies", {})
-    return bool(
-        project.get("dependencies")
-        or any(project.get("optional-dependencies", {}).values())
-        or dynamic
-        or set(poetry) - {"python"}
+    poetry = set(data.get("tool", {}).get("poetry", {}).get("dependencies", {})) - {"python"}
+    extras = project.get("optional-dependencies", {})
+    names = _names_of(project.get("dependencies", ())) | poetry
+    for extra, requirements in extras.items():
+        if extra.lower() not in _DEVELOPMENT_EXTRAS:
+            names |= _names_of(requirements)
+    names.discard(project.get("name"))  # an extra that takes in other extras of the project
+    declares = project.get("dependencies") or any(extras.values()) or dynamic or poetry
+    return _Declared(bool(declares), names=names)
+
+
+def _pipfile(data: dict[str, Any]) -> _Declared:
+    packages = data.get("packages")
+    return _Declared(bool(packages), names=packages or ())
+
+
+def _cargo(data: dict[str, Any]) -> _Declared:
+    """What a build script needs counts as declared, but trivy leaves it out, so no names."""
+    tables = [data, *data.get("target", {}).values()]
+    needed: list[tuple[str, Any]] = []
+    for table in tables:
+        needed += table.get("dependencies", {}).items()
+    return _Declared(
+        bool(needed) or any(table.get("build-dependencies") for table in tables),
+        names=[s.get("package", name) if isinstance(s, dict) else name for name, s in needed],
     )
 
 
-def _cargo(data: dict[str, Any]) -> bool:
-    tables = [data, *data.get("target", {}).values()]
-    keys = ("dependencies", "build-dependencies")
-    return any(table.get(key) for table in tables for key in keys)
+# Folders of the project itself. An archive (file:x.tgz) is not one.
+_LOCAL = re.compile(r"(file|link|portal|workspace):(?!.*\.(tgz|tar|gz)\s*\Z)", re.I | re.S)
 
 
-def _package_json(text: str) -> tuple[bool, bool]:
+def _package_json(text: str) -> _Declared:
     data = json.loads(text)
-    keys = ("dependencies", "optionalDependencies", "peerDependencies")
-    return any(data.get(key) for key in keys), True
+    needed = {**(data.get("dependencies") or {}), **(data.get("optionalDependencies") or {})}
+    names = []
+    for name, version in needed.items():
+        if _LOCAL.match(str(version)):
+            continue
+        # "short": "npm:the-real-name@1.0.0"
+        other = re.match(r"npm:(@?[^@]+)", str(version))
+        names.append(other[1] if other else name)
+    # Yarn's lock file doesn't have the peers: whoever uses the package brings them.
+    return _Declared(bool(needed or data.get("peerDependencies")), names=names)
+
+
+def _composer(text: str) -> _Declared:
+    """Packages are "vendor/name". "php" and "ext-json" are what the machine must provide."""
+    packages = [name for name in json.loads(text).get("require", ()) if "/" in name]
+    # "psr/log-implementation" is no package but a role, which some other package fills
+    names = [name for name in packages if not name.endswith("-implementation")]
+    return _Declared(bool(packages), names=names)
+
+
+# An attribute may hold ">", as in Condition="'$(A)' > '1'"
+_PACKAGE_REFERENCE = re.compile(
+    r"""<PackageReference\b((?:[^<>"']++|"[^"<]*+"|'[^'<]*+')*+)""", re.ASCII
+)
+
+
+def _dotnet_project(text: str) -> _Declared:
+    declares = "<PackageReference" in text
+    # Other markup may hold a "<!--" that starts no comment, and would hide what follows it
+    if not re.search(r"<[?!](?!--|xml\s)", text):
+        text = re.sub(r"<!--(?:.*?-->|.*\Z)", "", text, flags=re.DOTALL)
+    names: list[str] = []
+    for tag in _PACKAGE_REFERENCE.finditer(text):
+        if include := re.search(r"""(?<!\S)Include\s*+=\s*+(["'])(.*?)\1""", tag[1], re.DOTALL):
+            names += [name.strip() for name in include[2].split(";")]
+    # "$(Name)" is a variable
+    known = [name for name in names if name and "$(" not in name]
+    return _Declared(declares, names=known)
 
 
 def _mentions(pattern: str) -> _Check:
     """For formats that are programs, or too loose to parse."""
-    return lambda text: (re.search(pattern, text) is not None, True)
+    return lambda text: _Declared(re.search(pattern, text, re.MULTILINE) is not None)
 
 
-def _always(text: str) -> tuple[bool, bool]:
+def _conda(text: str) -> _Declared:
+    """Trivy lists these packages but has no vulnerability data for them, so never "read"."""
+    return _Declared(re.search(_YAML_DEPENDENCIES, text, re.MULTILINE) is not None, False)
+
+
+# Finished packages. `trivy fs` doesn't open them: it expects a lock file to name them.
+_PACKAGES = {".jar", ".war", ".ear", ".aar", ".whl", ".egg", ".nupkg", ".gem"}
+# Nearly every Gradle or Maven project commits one of these. They start the build tool.
+_BUILD_TOOLS = ("/gradle/wrapper/gradle-wrapper.jar", "/.mvn/wrapper/maven-wrapper.jar")
+
+
+def _never_opened(text: str) -> _Declared:
+    return _Declared(True, False)
+
+
+def _always(text: str) -> _Declared:
     """Trivy lists these even when they declare nothing, so there is no need to look."""
-    return True, True
+    return _Declared(True)
 
+
+# Looser than the usual form, because these files are programs. "[^#\n]*" leaves comments out.
+_GEMFILE = r"^[^#\n]*\b(gem|gemspec|eval_gemfile)\b"
+# {:name, "1.0"} or [name: "~> 1.0"]. Every project states `elixir: "~> 1.14"`.
+_MIX = r'^[^#\n]*(\{\s*+:["\w]|\b(?!elixir:)\w++:\s*+"\s*+[~<>=])'
+_YAML_DEPENDENCIES = r"^[^#\n]*\bdependencies\b"
 
 _CHECKS: Mapping[str, _Check] = {
     "pyproject.toml": _toml(_pyproject),
     "setup.py": _mentions(r"require|\*\*"),
     "setup.cfg": _mentions(r"install_requires|extras_require"),
-    "Pipfile": _toml(lambda data: data.get("packages")),
+    "Pipfile": _toml(_pipfile),
     "package.json": _package_json,
     "pom.xml": _always,
     "build.gradle": _mentions("dependencies"),
     "build.gradle.kts": _mentions("dependencies"),
     "go.mod": _always,
     "Cargo.toml": _toml(_cargo),
+    ".csproj": _dotnet_project,
+    "paket.dependencies": _mentions(r"^[ \t]*+nuget\b"),  # trivy doesn't read its lock file
+    "packages.config": _mentions(r"<package\b"),
+    "composer.json": _composer,
+    "Gemfile": _mentions(_GEMFILE),
+    "gems.rb": _mentions(_GEMFILE),
+    ".gemspec": _mentions(r"\badd_(runtime_)?dependency\b"),
+    "pubspec.yaml": _mentions(_YAML_DEPENDENCIES),
+    "mix.exs": _mentions(_MIX),
+    "Package.swift": _mentions(r"\.package\b"),
+    "Podfile": _mentions(r"^[^#\n]*\bpod\b"),
+    "build.sbt": _mentions("libraryDependencies"),
+    "conanfile.txt": _mentions("requires"),
+    "conanfile.py": _mentions("requires"),
+    "environment.yml": _conda,
+    "environment.yaml": _conda,
 }
 
 
@@ -202,43 +373,84 @@ _LOCKS: Mapping[str, tuple[set[str], set[str]]] = {
     "build.gradle": _GRADLE,
     "build.gradle.kts": _GRADLE,
     "Cargo.toml": ({"cargo"}, {"cargo"}),
+    "composer.json": ({"composer"}, set()),
+    "Gemfile": ({"bundler"}, set()),
+    ".gemspec": ({"bundler"}, set()),
+    "pubspec.yaml": ({"pub"}, {"pub"}),
+    "mix.exs": ({"hex"}, {"hex"}),
+    "Package.swift": ({"swift"}, set()),
+    "Podfile": ({"cocoapods"}, set()),
+    "build.sbt": ({"sbt"}, {"sbt"}),
+    "conanfile.txt": ({"conan"}, set()),
+    "conanfile.py": ({"conan"}, set()),
 }
 
 
-def unread_dependencies(
-    inventory: Inventory, files_read: Mapping[str, str]
-) -> tuple[list[str], list[str]]:
+class Comparison(NamedTuple):
+    """What a dependency scanner read of what there was to read."""
+
+    unread: list[str]  # files that nobody read, or not fully
+    answered_for: list[str]  # files not read themselves but answered for by a lock file
+    missing: dict[str, list[str]]  # unread file → what it declares and its lock file doesn't have
+
+
+def compare_dependencies(
+    inventory: Inventory, files_read: Mapping[str, str], packages: Mapping[str, frozenset[str]]
+) -> Comparison:
     """Compare the inventory with what a dependency scanner says it read.
 
     Args:
         inventory:  From `take_inventory`.
         files_read: Path → type of each file the scanner read.
-
-    Returns:
-        (files nobody read, files not read themselves but answered for by a lock file)
+        packages:   Path → names of the packages it found in there.
     """
     partly = {file.path for file in inventory.dependency_files if not file.pinned}
     read = {path: kind for path, kind in files_read.items() if path not in partly}
-    unread: list[str] = []
-    answered_for: list[str] = []
-    for path in (file.path for file in inventory.dependency_files):
-        if path in read:
+    result = Comparison([], [], {})
+    for file in inventory.dependency_files:
+        if file.path in read:
             continue
-        (answered_for if _has_lock(path, read) else unread).append(path)
-    return unread, answered_for
+        locks = _locks_for(file.path, read)
+        name = file.path.rpartition("/")[2]
+        found = {_comparable(p, name) for lock in locks for p in packages.get(lock, ())}
+        missing = [package for package in file.names if package not in found]
+        if locks and not missing:
+            result.answered_for.append(file.path)
+            continue
+        result.unread.append(file.path)
+        if locks:
+            result.missing[file.path] = missing
+    return result
 
 
-def _has_lock(path: str, read: Mapping[str, str]) -> bool:
+def _comparable(package: str, declared_in: str) -> str:
+    """The form in which two spellings of a package name are equal, if they are the same."""
+    kind = _kind_of(declared_in)
+    if kind in ("package.json", "Cargo.toml"):
+        return package
+    if kind in (".csproj", "composer.json"):
+        return package.lower()
+    return re.sub(r"[-_.]+", "-", package).lower()
+
+
+def _locks_for(path: str, read: Mapping[str, str]) -> list[str]:
+    """The lock files, among the files read, that answer for the declarations in `path`."""
     folder, _, name = path.rpartition("/")
+    if _kind_of(name) == ".csproj":
+        # By name, because trivy gives packages.config, of older projects, the same type.
+        # Directory.Packages.props doesn't count: trivy leaves out versions given by a variable,
+        # and the file doesn't name what the packages themselves pull in.
+        lock = f"{folder}/packages.lock.json".lstrip("/")
+        return [lock] if lock in read else []
     is_requirements = _is_requirements(name, folder.rpartition("/")[2])
-    beside, above = _PYTHON if is_requirements else _LOCKS.get(name, (set(), set()))
+    beside, above = _PYTHON if is_requirements else _LOCKS.get(_kind_of(name), (set(), set()))
+    locks = []
     for lock, kind in read.items():
         lock_folder = lock.rpartition("/")[0]
-        if lock_folder == folder and kind in beside:
-            return True
-        if kind in above and (not lock_folder or folder.startswith(f"{lock_folder}/")):
-            return True
-    return False
+        is_above = not lock_folder or folder.startswith(f"{lock_folder}/")
+        if (lock_folder == folder and kind in beside) or (kind in above and is_above):
+            locks.append(lock)
+    return locks
 
 
 def unchecked_sources(inventory: Inventory, files_read: Iterable[str]) -> list[str]:

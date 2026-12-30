@@ -6,12 +6,15 @@ The fake cosign keeps a digest of what it "signed", so a changed manifest fails 
 import hashlib
 import io
 import json
+import os
 import stat
 import struct
+import subprocess
 import sys
 import zipfile
 import zlib
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -279,3 +282,53 @@ def test_verify_leaves_the_bundle_alone(signed: Gate) -> None:
     before = raw_zip(signed)
     verify(signed)
     assert raw_zip(signed) == before
+
+
+def rebuild_as_of(gate: Gate, days_ago: int) -> None:
+    """A genuine, signed bundle from another day, made by scanning with the clock turned back."""
+    clock = (
+        "import datetime as d, runpy, sys\n"
+        "class Then(d.datetime):\n"
+        "    @classmethod\n"
+        f"    def now(cls, tz=None): return d.datetime.now(tz) - d.timedelta(days={days_ago})\n"
+        "import sentinel.core.pdr_factory as f\n"
+        "f.datetime = Then\n"
+        "from sentinel.cli.main import app\n"
+        "app()\n"
+    )
+    env = {"PATH": f"{gate.tools}:/usr/bin:/bin", "PYTHONPATH": os.environ.get("PYTHONPATH", "")}
+    done = subprocess.run(
+        [sys.executable, "-c", clock, "scan", ".", "-o", "../evidence.zip"],
+        cwd=gate.project, env=env, capture_output=True, text=True, check=False,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_an_old_genuine_bundle_does_not_open_a_gate_that_asks_for_a_fresh_one(
+    signed: Gate,
+) -> None:
+    assert verify(signed, "--max-age", "1")[0] == 0
+    rebuild_as_of(signed, days_ago=40)
+    assert verify(signed)[0] == 0  # an auditor can still check it
+    code, output = verify(signed, "--max-age", "30")
+    assert code == 5 and "40 days ago" in output
+    assert verify(signed, "--max-age", "41")[0] == 0
+
+
+def test_an_acceptance_that_ran_out_does_not_open_the_gate_again(signed: Gate) -> None:
+    yesterday = (datetime.now(UTC) - timedelta(days=1)).date().isoformat()
+    signed.tool("trivy", trivy_report(trivy_vuln()))
+    risk = {"id": "CVE-2024-0001", "package": "badlib", "reason": "r", "approver": "Jane"}
+    signed.configure("trivy", policy={"accepted_risks": [{**risk, "expires": yesterday}]})
+    rebuild_as_of(signed, days_ago=2)
+    code, output = verify(signed)
+    assert code == 0 and "Expired since" in output and "Jane" in output
+    assert verify(signed, "--max-age", "30")[0] == 5
+
+
+def test_max_age_does_not_hide_that_nobody_checked_the_signature(signed: Gate) -> None:
+    rebuild_as_of(signed, days_ago=40)
+    bundle = str(signed.root / "evidence.zip")
+    assert signed.run("verify", bundle, "--max-age", "1").returncode == 3
+    assert signed.run("verify", bundle, "--max-age", "0").returncode == 2  # not a number of days
+    assert signed.run("verify", bundle, "--max-age", "9" * 30).returncode == 2

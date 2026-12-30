@@ -1,0 +1,161 @@
+{
+  "SchemaVersion": 2,
+  "Trivy": {
+    "Version": "0.69.3"
+  },
+  "ArtifactName": "/eco",
+  "ArtifactType": "filesystem",
+  "Results": [
+    {
+      "Target": "composer-lock/composer.lock",
+      "Class": "lang-pkgs",
+      "Type": "composer",
+      "Packages": [
+        {
+          "Name": "guzzlehttp/guzzle",
+          "Version": "7.0.0"
+        }
+      ]
+    },
+    {
+      "Target": "conan-lock/conan.lock",
+      "Class": "lang-pkgs",
+      "Type": "conan",
+      "Packages": [
+        {
+          "Name": "zlib",
+          "Version": "1.2.11"
+        }
+      ]
+    },
+    {
+      "Target": "conda/environment.yml",
+      "Class": "lang-pkgs",
+      "Type": "conda-environment",
+      "Packages": [
+        {
+          "Name": "flask",
+          "Version": "1.0"
+        },
+        {
+          "Name": "openssl",
+          "Version": "1.1.1"
+        }
+      ]
+    },
+    {
+      "Target": "dart-lock/pubspec.lock",
+      "Class": "lang-pkgs",
+      "Type": "pub",
+      "Packages": [
+        {
+          "Name": "http",
+          "Version": "0.13.0"
+        }
+      ]
+    },
+    {
+      "Target": "elixir-lock/mix.lock",
+      "Class": "lang-pkgs",
+      "Type": "hex",
+      "Packages": [
+        {
+          "Name": "phoenix",
+          "Version": "1.6.0"
+        }
+      ]
+    },
+    {
+      "Target": "nuget-config/packages.config",
+      "Class": "lang-pkgs",
+      "Type": "nuget",
+      "Packages": [
+        {
+          "Name": "Newtonsoft.Json",
+          "Version": "12.0.1"
+        }
+      ]
+    },
+    {
+      "Target": "nuget-deps/App.deps.json",
+      "Class": "lang-pkgs",
+      "Type": "dotnet-core",
+      "Packages": [
+        {
+          "Name": "Newtonsoft.Json",
+          "Version": "12.0.1"
+        }
+      ]
+    },
+    {
+      "Target": "nuget-lock/packages.lock.json",
+      "Class": "lang-pkgs",
+      "Type": "nuget",
+      "Packages": [
+        {
+          "Name": "Newtonsoft.Json",
+          "Version": "12.0.1"
+        }
+      ]
+    },
+    {
+      "Target": "nuget-props/Directory.Packages.props",
+      "Class": "lang-pkgs",
+      "Type": "packages-props",
+      "Packages": [
+        {
+          "Name": "Newtonsoft.Json",
+          "Version": "12.0.1"
+        },
+        {
+          "Name": "Ranged",
+          "Version": "[1.0,2.0)"
+        }
+      ]
+    },
+    {
+      "Target": "pods-lock/Podfile.lock",
+      "Class": "lang-pkgs",
+      "Type": "cocoapods",
+      "Packages": [
+        {
+          "Name": "AFNetworking",
+          "Version": "3.0.0"
+        }
+      ]
+    },
+    {
+      "Target": "ruby-lock/Gemfile.lock",
+      "Class": "lang-pkgs",
+      "Type": "bundler",
+      "Packages": [
+        {
+          "Name": "rack",
+          "Version": "2.0.1"
+        }
+      ]
+    },
+    {
+      "Target": "sbt-lock/build.sbt.lock",
+      "Class": "lang-pkgs",
+      "Type": "sbt",
+      "Packages": [
+        {
+          "Name": "org.typelevel:cats-core_2.13",
+          "Version": "2.9.0"
+        }
+      ]
+    },
+    {
+      "Target": "swift-lock/Package.resolved",
+      "Class": "lang-pkgs",
+      "Type": "swift",
+      "Packages": [
+        {
+          "Name": "github.com/apple/swift-nio",
+          "Version": "2.41.0"
+        }
+      ]
+    }
+  ]
+}

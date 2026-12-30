@@ -51,12 +51,14 @@ class ScannerConfig(StrictModel):
         type: What kind of scan this performs (sast, sca, iac, sbom).
         required: If True, pre-flight fails when this tool is missing and a FAIL blocks the
             release. If False the scanner is advisory: its FAIL is recorded but does not block.
+        timeout_seconds: The scanner is killed after this long, and that is a FAIL.
     """
 
     name: Annotated[str, Field(pattern=r"\A[a-z0-9][a-z0-9_-]{0,63}\z")]
     command: list[str]
     type: ScannerType
     required: bool = True
+    timeout_seconds: Annotated[int, Field(strict=True, ge=1, le=86_400)] = 300
 
     @field_validator("command")
     @classmethod
@@ -142,11 +144,17 @@ class VexConfig(StrictModel):
 
 
 class PolicyConfig(StrictModel):
-    """How findings are judged. The defaults block on HIGH and accept nothing."""
+    """How findings are judged. The defaults block on HIGH and accept nothing.
+
+    Attributes:
+        max_database_age_days: Block if a scanner's vulnerability data is older than this, or
+            of unknown age. None: only note its date.
+    """
 
     fail_on: Thresholds = Thresholds()
     accepted_risks: list[AcceptedRisk] = []
     vex: VexConfig = VexConfig()
+    max_database_age_days: Annotated[int, Field(strict=True, ge=1)] | None = None
 
 
 class SentinelConfig(StrictModel):
@@ -179,6 +187,15 @@ class SentinelConfig(StrictModel):
         """Reject configs with zero scanners defined."""
         if not v:
             msg = "At least one scanner must be defined"
+            raise ValueError(msg)
+        return v
+
+    @field_validator("scanners")
+    @classmethod
+    def one_must_be_able_to_block(cls, v: list[ScannerConfig]) -> list[ScannerConfig]:
+        """With only advisory scanners the gate would say PASS to everything."""
+        if v and not any(scanner.required for scanner in v):
+            msg = "At least one scanner must be required, or nothing can ever block"
             raise ValueError(msg)
         return v
 

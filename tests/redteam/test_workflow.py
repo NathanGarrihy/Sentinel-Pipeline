@@ -108,6 +108,28 @@ def test_downloaded_tools_are_checked_before_use() -> None:
             )
 
 
+def test_packages_are_checked_before_use() -> None:
+    """One new version of any of 160 packages would otherwise run beside the signing token.
+
+    Building a package from source counts too: pip fetches the build tools by itself.
+    """
+    # Not yet the job for pull requests: it takes the lists from main, where they must be first.
+    signs = [j for j in scan_jobs() if not on_pull_request(j[2])]
+    steps = [(name, step) for name, job, _ in signs for step in job["steps"]]
+    steps += [(p.parent.name, step) for p in ACTIONS for step in load(p)["runs"]["steps"]]
+    installs = [
+        (name, line)
+        for name, step in steps
+        for line in runs(step).splitlines()
+        if re.search(r"\bpip\"? install\b", line)
+    ]
+    assert len(installs) == 4
+    for name, line in installs:
+        hashed = "--require-hashes" in line
+        own = "--no-deps" in line and "--no-build-isolation" in line
+        assert hashed or own, f"{name}: {line}"
+
+
 def test_actions_are_pinned_to_a_commit() -> None:
     for name, step in all_steps():
         uses = step.get("uses", "")
@@ -123,6 +145,47 @@ def test_gate_step_fails_on_anything_but_success() -> None:
             condition = str(step.get("if", ""))
             if ".outcome" in condition:
                 assert "!= 'success'" in condition
+
+
+def test_a_token_that_can_write_runs_nothing_from_the_repository() -> None:
+    """It could replace the evidence of earlier releases, or push to a branch."""
+    for name, job, workflow in jobs():
+        permissions = job.get("permissions", workflow.get("permissions") or {})
+        assert isinstance(permissions, dict), f"{name} has {permissions}"
+        if permissions.get("contents") != "write":
+            continue
+        assert "id-token" not in permissions, f"{name} can sign as well"
+        for step in job["steps"]:
+            uses = step.get("uses", "")
+            assert not uses.startswith("./") and "actions/checkout" not in uses, name
+            assert not re.search(r"\b(sentinel (scan|verify|report)|pip|python)\b", runs(step))
+
+
+def test_every_signed_bundle_is_kept_even_if_the_gate_said_fail() -> None:
+    """Workflow artifacts are gone after 90 days. What was blocked, and why, is evidence too."""
+    for name, job, workflow in jobs():
+        steps = job["steps"]
+        if on_pull_request(workflow) or not any(SCANS.search(runs(s)) for s in steps):
+            continue
+        keepers = [
+            other
+            for _, other, where in jobs()
+            if where == workflow
+            and name in str(other.get("needs", ""))
+            and any("gh release create" in runs(s) for s in other["steps"])
+        ]
+        assert keepers, name
+        # Without a condition, GitHub skips a job if the one it needs failed
+        assert all("!cancelled()" in str(job.get("if")) for job in keepers)
+
+
+def test_the_signed_bundle_is_checked_against_the_code_and_the_clock() -> None:
+    """Otherwise a genuine bundle would do that is about other code, or that is old."""
+    commands = [runs(s) for _, job, _ in jobs() for s in job["steps"]]
+    verifying = [c for c in commands if re.search(r"\bsentinel\b.*\bverify\b", c)]
+    assert verifying
+    for command in verifying:
+        assert "--target" in command and "--max-age" in command
 
 
 UNTRUSTED = re.compile(

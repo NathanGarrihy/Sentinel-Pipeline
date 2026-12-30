@@ -77,3 +77,13 @@ def test_command_that_names_no_target_does_not_pass_unnoticed(gate: Gate) -> Non
     outcome = gate.scan()
     scanned_project = [c["cwd"] for c in gate.calls("trivy")] == [str(gate.project)]
     assert outcome.blocked or scanned_project
+
+
+def test_a_policy_that_can_never_block_is_refused(gate: Gate) -> None:
+    config = gate.configure("trivy", "syft")
+    for scanner in config["scanners"]:
+        scanner["required"] = False
+    gate.write_config()
+    outcome = gate.scan()
+    assert outcome.blocked and not outcome.crashed
+    assert "required" in outcome.output

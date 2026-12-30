@@ -115,6 +115,38 @@ def test_padding_a_file_does_not_hide_it_from_semgrep(gate: Gate) -> None:
     assert_blocked_by("dangerous-eval", gate)
 
 
+def test_a_setting_in_the_environment_does_not_weaken_a_scan_unseen(gate: Gate) -> None:
+    """TRIVY_SEVERITY=CRITICAL or the like hides findings, and the recorded command looks fine."""
+    gate.configure("trivy")
+    gate.script(
+        "trivy", FAKE_TRIVY.format(python=sys.executable, report=trivy_report(trivy_vuln()))
+    )
+    (gate.root / "ignored").write_text("CVE-2024-0001\n")
+    outcome = gate.scan(env={"TRIVY_IGNOREFILE": str(gate.root / "ignored")})
+    assert outcome.blocked and "CVE-2024-0001" in outcome.output
+    assert "TRIVY_IGNOREFILE" in outcome.output  # says that it was not obeyed
+
+
+def test_scanners_do_not_get_the_permission_to_sign(gate: Gate) -> None:
+    gate.configure("trivy")
+    seen = gate.root / "seen"
+    gate.script("trivy", f"#!/bin/sh\nenv > {seen}\n")
+    gate.scan(env={"ACTIONS_ID_TOKEN_REQUEST_TOKEN": "t0ken", "TRIVY_CACHE_DIR": "/c"})
+    assert "t0ken" not in seen.read_text()
+    assert "TRIVY_CACHE_DIR=/c" in seen.read_text()  # says where, not what
+
+
+def test_code_that_changes_during_the_scan_is_not_signed_off(gate: Gate) -> None:
+    """The record would name the hash of code that some of the scanners never saw."""
+    gate.configure("trivy", "syft")
+    gate.script("trivy", f"#!/bin/sh\necho 'eval(x)' > {gate.project}/app.py\n"
+                         f"cat {gate.tools}/trivy.stdout\n")
+    outcome = gate.scan()
+    assert outcome.blocked and not outcome.crashed
+    assert "changed" in outcome.output
+    assert not outcome.bundle.exists()
+
+
 def input_hash(gate: Gate) -> str:
     (pdr,) = gate.scan().pdrs().values()
     return pdr["input_hash"]

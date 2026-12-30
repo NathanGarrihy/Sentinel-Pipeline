@@ -19,6 +19,8 @@ class ScanResult:
         target: The scan target (absolute path or image reference). Stored
             separately from `command` so nobody has to parse it back out.
         result: Raw execution output from the executor.
+        database: What the scanner says about its vulnerability database, byte for byte.
+            None for a scanner that has none.
     """
 
     scanner_name: str
@@ -26,3 +28,4 @@ class ScanResult:
     command: tuple[str, ...]  # exact command that ran — for the audit trail
     target: str             
     result: ExecutionResult
+    database: bytes | None = None

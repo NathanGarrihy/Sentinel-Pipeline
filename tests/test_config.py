@@ -29,6 +29,13 @@ class TestScannerConfig:
         with pytest.raises(ValidationError, match="must not be empty"):
             ScannerConfig(name="bad", command=[], type=ScannerType.SAST)
 
+    @pytest.mark.parametrize("limit", [0, -1, 1.5, "60", True, None, 10**9])
+    def test_time_limit_must_be_a_sensible_number_of_seconds(self, limit: object) -> None:
+        with pytest.raises(ValidationError):
+            ScannerConfig(
+                name="x", command=["x"], type=ScannerType.SAST, timeout_seconds=limit
+            )
+
     def test_frozen(self) -> None:
         s = ScannerConfig(name="x", command=["x"], type=ScannerType.SAST)
         with pytest.raises(ValidationError):
@@ -103,6 +110,7 @@ sentinel:
   version: "1.0"
   policy_version: "0.1.0"
   scanners:
+    - {name: semgrep, command: ["semgrep"], type: sast}
     - name: checkov
       command: ["checkov", "-d", "."]
       type: iac
@@ -112,4 +120,4 @@ sentinel:
 """
         path = _minimal_yaml(tmp_path, content)
         cfg = load_policy(path).config
-        assert cfg.scanners[0].required is False
+        assert [s.required for s in cfg.scanners] == [True, False]

@@ -51,6 +51,11 @@ class TestToolExecutor:
         assert result.stdout == "partial\n"
         assert "killed after 1 seconds" in result.stderr
 
+    def test_one_command_can_have_its_own_limit(self) -> None:
+        code = _python("import time; time.sleep(1.5); print('done')")
+        assert ToolExecutor(timeout=1).execute(code, timeout=30).stdout == "done\n"
+        assert "killed after 1 seconds" in ToolExecutor().execute(code, timeout=1).stderr
+
     def test_timeout_does_not_wait_for_a_child_that_got_away(self) -> None:
         """The tool is gone, but what it started still holds the output open."""
         code = (

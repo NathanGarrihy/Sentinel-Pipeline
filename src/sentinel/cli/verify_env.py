@@ -24,6 +24,7 @@ def verify_env(ctx: typer.Context) -> None:
         tool_version=None,
         command=tuple(command),
         exit_code=result.exit_code,
+        database_date=None,
         target="",
         input_hash=result.output_hash,
         input_hash_kind="command-output",

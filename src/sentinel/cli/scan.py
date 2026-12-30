@@ -1,3 +1,4 @@
+import os
 import tempfile
 from pathlib import Path
 from typing import Annotated
@@ -12,7 +13,7 @@ from sentinel.core.bundler import BundleResult, build_bundle
 from sentinel.core.executor import ToolExecutor
 from sentinel.core.hashing import hash_target
 from sentinel.core.inventory import take_inventory
-from sentinel.core.orchestrator import run_scan
+from sentinel.core.orchestrator import run_scan, scanner_environment
 from sentinel.core.pdr_factory import build_all_pdrs, overall_verdict
 from sentinel.models.pdr import Decision, PolicyDecisionRecord
 
@@ -101,11 +102,31 @@ def scan(
     except OSError as e:
         raise fail(f"cannot read the target: {e}") from None
 
+    environment, ignored = scanner_environment(os.environ)
+    if ignored:
+        err_console.print(
+            "[yellow]Warning:[/yellow] not passed on to the scanners: "
+            f"{escape(', '.join(ignored))}. "
+            "Put such settings in the scanner's command, so that they are on the record."
+        )
+
     # The scanners run in a folder that holds only the policy, so settings files in the
     # scanned code (.trivyignore, trivy.yaml, ...) are not in their working directory.
     with tempfile.TemporaryDirectory(prefix="sentinel-") as folder:
         policy.write_to(Path(folder))
-        results = run_scan(policy.config, resolved, ToolExecutor(cwd=Path(folder)))
+        results = run_scan(
+            policy.config, resolved, ToolExecutor(cwd=Path(folder), env=environment)
+        )
+
+    try:
+        unchanged = hash_target(resolved) == target_hash
+    except OSError:
+        unchanged = False
+    if not unchanged:
+        raise fail(
+            "the target changed during the scan, so no record could say what was scanned. "
+            "No bundle was written"
+        )
 
     pdrs = build_all_pdrs(results, policy, target_hash, inventory)
 

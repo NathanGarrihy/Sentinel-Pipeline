@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from sentinel.core.config import ConfigParseError
 from sentinel.core.pdr_factory import build_all_pdrs, judge, overall_verdict
 from sentinel.models.finding import Finding
 from sentinel.models.pdr import Decision
@@ -242,3 +243,52 @@ class TestOverallVerdict:
 
     def test_a_required_scanner_without_a_record_blocks(self) -> None:
         assert overall_verdict(make_policy(), []) == Decision.FAIL
+
+
+class TestDatabaseAge:
+    """The answer is what the real trivy 0.69.3 printed on 2026-12-29."""
+
+    ANSWER = (
+        b'{"Version":"0.69.3","VulnerabilityDB":{"Version":2,'
+        b'"NextUpdate":"2026-12-30T13:11:29.613541102Z","UpdatedAt":"2026-12-29T13:11:29.613541533Z",'
+        b'"DownloadedAt":"2026-12-29T15:54:07.915058602Z"}}'
+    )
+
+    def _judge(self, answer: bytes, today: date, rules: str = "max_database_age_days: 7"):
+        scan = make_scan_result("trivy", '{"SchemaVersion": 2}', database=answer)
+        return judge(scan, make_policy(rules, scanners=("trivy",)), NOTHING_DECLARED, today)
+
+    @pytest.mark.parametrize(
+        ("today", "decision"),
+        [
+            (date(2026, 12, 29), Decision.PASS),
+            (date(2027, 1, 5), Decision.PASS),
+            (date(2027, 1, 6), Decision.FAIL),
+            (date(2026, 12, 28), Decision.PASS),  # a clock that is a little ahead
+            (date(2026, 12, 27), Decision.FAIL),
+        ],
+    )
+    def test_limit(self, today: date, decision: Decision) -> None:
+        judgement = self._judge(self.ANSWER, today)
+        assert judgement.decision is decision
+        assert judgement.database_date and judgement.database_date.date() == date(2026, 12, 29)
+
+    def test_trivy_without_a_database_answers_with_its_version_only(self) -> None:
+        judgement = self._judge(b'{"Version":"0.69.3"}', date(2026, 12, 29))
+        assert judgement.decision is Decision.FAIL
+        assert judgement.database_date is None
+
+    def test_can_be_accepted_like_any_other_finding(self) -> None:
+        rules = """
+max_database_age_days: 7
+accepted_risks:
+  - {id: stale-vulnerability-data, package: trivy, reason: No network., approver: Jane,
+     expires: 2027-02-01}
+"""
+        judgement = self._judge(self.ANSWER, date(2027, 1, 20), rules)
+        assert judgement.decision is Decision.WARNING_ACCEPTED
+
+    @pytest.mark.parametrize("limit", ["0", "-1", "yes", "1.5", "'7'"])
+    def test_limit_must_be_a_number_of_days(self, limit: str) -> None:
+        with pytest.raises(ConfigParseError):
+            make_policy(f"max_database_age_days: {limit}")

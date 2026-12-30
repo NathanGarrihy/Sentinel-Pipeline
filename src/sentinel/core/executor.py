@@ -4,6 +4,7 @@ import os
 import signal
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
 
@@ -21,7 +22,7 @@ KILL_GRACE = 5
 class ExecutorProtocol(Protocol):
     """Protocol for tool executors, enabling mock injection in tests (Rule A)."""
 
-    def execute(self, command: list[str]) -> ExecutionResult: ...
+    def execute(self, command: list[str], timeout: float | None = None) -> ExecutionResult: ...
 
 
 def make_result(stdout: bytes, stderr: bytes, exit_code: int) -> ExecutionResult:
@@ -43,18 +44,28 @@ class ToolExecutor:
     Args:
         cwd:     Folder to run in. Scanners read settings files from it, so `sentinel scan`
                  uses one that holds nothing but the policy.
-        timeout: Seconds before the tool, and anything it started, is killed.
+        timeout: Seconds before the tool, and anything it started, is killed. `execute` can
+                 be given another limit for one command.
+        env:     Environment variables for the tool. None means Sentinel's own.
     """
 
-    def __init__(self, cwd: Path | None = None, timeout: float = 300) -> None:
+    def __init__(
+        self,
+        cwd: Path | None = None,
+        timeout: float = 300,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
         self._cwd = cwd
         self._timeout = timeout
+        self._env = env
 
-    def execute(self, command: list[str]) -> ExecutionResult:
+    def execute(self, command: list[str], timeout: float | None = None) -> ExecutionResult:
+        limit = self._timeout if timeout is None else timeout
         try:
             process = subprocess.Popen(
                 command,
                 cwd=self._cwd,
+                env=self._env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -66,7 +77,7 @@ class ToolExecutor:
             return make_result(b"", f"could not start {command[0]}: {exc}".encode(), code)
 
         try:
-            stdout, stderr = process.communicate(timeout=self._timeout)
+            stdout, stderr = process.communicate(timeout=limit)
         except subprocess.TimeoutExpired:
             _kill_tree(process)
             try:
@@ -74,7 +85,7 @@ class ToolExecutor:
             except subprocess.TimeoutExpired:
                 # Something the tool started got away and still holds the output open.
                 stdout, stderr = b"", b"output lost: a process the tool started is still running"
-            stderr += f"\nkilled after {self._timeout:g} seconds".encode()
+            stderr += f"\nkilled after {limit:g} seconds".encode()
             return make_result(stdout, stderr, EXIT_TIMEOUT)
         return make_result(stdout, stderr, process.returncode)
 

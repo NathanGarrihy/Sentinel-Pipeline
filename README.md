@@ -26,7 +26,7 @@ flowchart LR
 * **Decisions come from findings.** The exit code only says whether the scanner ran. A scanner that crashed, timed out or printed something unexpected is a FAIL.
 * **"Nothing found" is not "nothing checked".** Sentinel makes its own list of the files that declare dependencies. If no scanner read one of them, for example a `pyproject.toml` without a lock file, that is a FAIL. So is a code scanner that read no file at all, although there is source code. If it read some, code in a language that no rule covers is only noted in the record.
 * **Risks can be accepted, but not silently.** An entry in `sentinel.yaml` names one finding, one package or file, a reason, an approver and an expiry date. An [OpenVEX](https://openvex.dev) statement by a trusted author works too. Both give `WARNING_ACCEPTED`, and the record says who accepted what, and why.
-* **Each Policy Decision Record (PDR)** holds hashes of what was scanned, of the policy and of the raw report, the command that ran, the findings that count, and the reason in one sentence.
+* **Each Policy Decision Record (PDR)** holds hashes of what was scanned, of the policy and of the raw report, the command that ran, the date of the vulnerability data, the findings that count, and the reason in one sentence.
 * **The bundle can be re-judged.** `sentinel verify` recomputes every hash, repeats every decision from the raw reports and the policy inside the bundle, and checks the signature.
 
 ## Try it in two minutes
@@ -53,6 +53,8 @@ To accept the finding, add this at the end of `sentinel.yaml` (in line with `fai
 
 Dependencies that no scanner read are a finding too, called `unscanned-dependencies`, with the file's path as its `package`. Fix it with a lock file, or by pinning every line of `requirements.txt` with `==`. If neither is possible yet, accept it in the same way.
 
+`unscanned-folder` means that Trivy never enters that folder: it skips `dev`, `proc` and `sys` at the top of whatever it scans, and says nothing about it. A leaked key in there would go unseen. Rename the folder, or accept the finding with the folder's name as its `package`.
+
 `unscanned-source` means that the code scanner read nothing. Either no rule covers your language: add rules, or accept it with `package: .`. Or semgrep left the choice of files to git: put `--no-git-ignore` in its command.
 
 To see a signature checked without a CI identity, use a key pair:
@@ -63,9 +65,24 @@ sentinel scan /tmp/demo --signing-key cosign.key
 sentinel verify evidence.zip --key cosign.pub --target /tmp/demo
 ```
 
-`verify` exits 0 only if the bundle is intact, signed by the signer you named, and its gate let the release through. Otherwise: 1 not intact or wrong signature, 3 unsigned or no signer named, 4 genuine but the gate said FAIL.
+`verify` exits 0 only if the bundle is intact, signed by the signer you named, and its gate let the release through. Otherwise: 1 not intact or wrong signature, 3 unsigned or no signer named, 4 genuine but the gate said FAIL, 5 genuine but too old.
+
+Before a deploy, also use `--target`, or a genuine bundle about other code would do, and `--max-age DAYS`, or an old one would. `--max-age` also refuses a bundle that rests on an accepted risk that has expired since. An auditor who looks at an old bundle leaves it out; expired acceptances are then only pointed out.
 
 Write the bundle outside the scanned folder (`-o`) if you want to use `--target` afterwards, or the bundle itself changes the folder's hash.
+
+For people, `sentinel report evidence.zip -o report.md` writes the same as a readable report: the verdict, each decision with its reason, what blocked, and who accepted what until when. It doesn't check the signature. The workflows show it on the summary page of each run.
+
+### Where the evidence is kept
+Each merge to `main` leaves a release named `evidence-<commit>-<run>` with the signed `evidence.zip`, also if the gate said FAIL. Workflow artifacts would be gone after 90 days; releases stay until somebody deletes them. To check an old one, install Sentinel from the commit its tag points to, which is the version that wrote it:
+
+```bash
+git checkout evidence-<commit>-<run> && pip install .
+sentinel verify evidence.zip --issuer https://token.actions.githubusercontent.com \
+  --identity https://github.com/<owner>/<repo>/.github/workflows/evidence.yml@refs/heads/main
+```
+
+Switch on **Settings → Releases → Enable release immutability** first: it only covers releases made afterwards. Then nobody can change the file or move the tag. An administrator can still delete a whole release, so if you must prove that nothing is missing, also copy the bundles to storage that refuses deletion (such as S3 Object Lock). In a public repository the evidence is public too.
 
 ### With Docker
 The image holds Sentinel, the four scanners and cosign, in the versions CI uses. It is not published; build it yourself (linux/amd64):
@@ -80,7 +97,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
 ```
 
 * **The policy is this repository's**, unless you mount your own folder with `-v /path/to/policy:/policy:ro`. A policy inside `/code` is never used.
-* **Scan a clean checkout**, without `.venv` or `node_modules`. A scanner that takes longer than 5 minutes is stopped, and that is a FAIL. The first scan also downloads Trivy's vulnerability database (150 MB, kept in `sentinel-cache`).
+* **Scan a clean checkout**, without `.venv` or `node_modules`. A scanner that takes longer than its `timeout_seconds` (5 minutes unless set) is stopped, and that is a FAIL. The first scan also downloads Trivy's vulnerability database (150 MB, kept in `sentinel-cache`). Use one volume per user: only the user who made the database can update it.
 * **Docker Desktop on Windows** shows every mounted file as executable, so `input_hash` differs from the one CI computes for the same code. Use `verify --target` in the same setup as the scan.
 
 ## Policy
@@ -88,9 +105,11 @@ Everything is in `sentinel.yaml`; a misspelt key is an error.
 
 | Setting | Meaning |
 | :--- | :--- |
-| `scanners[].required` | `false` makes a scanner advisory: its FAIL is recorded, but doesn't block |
+| `scanners[].required` | `false` makes a scanner advisory: its FAIL is recorded, but doesn't block. At least one must be required |
+| `scanners[].timeout_seconds` | The scanner is stopped after this long, and that is a FAIL. Default 300. Trivy has a limit of its own, also 5 minutes: to give it longer, add `--timeout 15m` to its command too |
 | `policy.fail_on` | Lowest severity that blocks, per scanner type. Default `high`. Unknown severity always blocks |
 | `policy.accepted_risks` | See above. All five fields are mandatory |
+| `policy.max_database_age_days` | Blocks if Trivy's vulnerability data is older than this many days, or of unknown age (`stale-vulnerability-data`). Not set: the date is only noted in the record. This repository uses 7 |
 | `policy.vex.files`, `trusted_authors` | OpenVEX 0.2.0 documents, and whose statements count. Only `not_affected`, with a justification, for the exact package version |
 | `policy.vex.require_proof` | Also demand the evidence file that the statement names by hash (`proveit:evidence-sha256=…`, `proveit:approved-by=…`). It goes into the bundle |
 
@@ -102,18 +121,44 @@ Everything is in `sentinel.yaml`; a misspelt key is an error.
 | **CI Runner** | Trusted for one job | Runs the scan. Only the job on `main` can sign. |
 | **Evidence bundle** | Checked, not trusted | `sentinel verify` before relying on it. |
 
+Scanners also take settings from environment variables. Those are not passed on (`TRIVY_SEVERITY` and the like; Sentinel prints which ones), because the record would not show them. Put them in the scanner's command. Variables that only say where to download from, or who is asking, still work.
+
 A pull request can't weaken the gate by editing `sentinel.yaml` or the rules, with ignore files (`.semgrepignore`, `.trivyignore`, `trivy.yaml`, `.checkov.yaml`) or with `nosemgrep` comments. A policy change takes effect once it is merged.
+
+### Which lock files count
+A file that declares dependencies needs one of these beside it, read by Trivy. Where it says "or above", one in a folder further up will do.
+
+| Project | Declared in | Answered for by |
+| :--- | :--- | :--- |
+| Python | `pyproject.toml`, `setup.py`, `setup.cfg`, `Pipfile`, `requirements*.txt` or `.in` | `uv.lock` (or above), `poetry.lock`, `Pipfile.lock`, `pylock.toml`, or `requirements.txt` with every line pinned |
+| npm | `package.json` | the lock file of npm, Yarn, pnpm or Bun (or above) |
+| Java, Scala | `pom.xml`, `build.gradle(.kts)`, `build.sbt` | itself, `gradle.lockfile`, `build.sbt.lock` (or above) |
+| .NET | `*.csproj`, `*.fsproj`, `*.vbproj`, `packages.config`, `paket.dependencies` | `packages.lock.json` (set `RestorePackagesWithLockFile`); `packages.config` itself; nothing for `paket.dependencies` |
+| Go, Rust | `go.mod`, `Cargo.toml` | itself, `Cargo.lock` (or above) |
+| PHP, Ruby | `composer.json`, `Gemfile`, `gems.rb`, `*.gemspec` | `composer.lock`, `Gemfile.lock` (Trivy doesn't read `gems.locked`) |
+| Dart, Elixir | `pubspec.yaml`, `mix.exs` | `pubspec.lock`, `mix.lock` (or above) |
+| Swift, CocoaPods, Conan | `Package.swift`, `Podfile`, `conanfile.txt` or `.py` | `Package.resolved`, `Podfile.lock`, `conan.lock` |
+| Committed packages | `*.jar`, `*.war`, `*.ear`, `*.aar`, `*.whl`, `*.egg`, `*.nupkg`, `*.gem` | nothing: Trivy doesn't open them. The Gradle and Maven wrappers, in their usual place, don't count |
+| conda | `environment.yml` | nothing: Trivy lists the packages but has no vulnerability data for them |
+
+The lock file must also have the packages that the project declares. If the record says that some were not seen in it, the lock file is out of date, or Trivy left them out, which it does without saying so. Seen with 0.69.3:
+
+* what only a member of a uv workspace needs, not the root: lock that member on its own;
+* `[project.optional-dependencies]` in a Poetry project: use `[tool.poetry.extras]`;
+* a crate used under another name (`package = "…"`), and `optionalDependencies` with pnpm: accept the finding, after a look at those packages.
 
 ### What it does not prove
 * **A pull request can edit the workflow file itself.** Nothing inside the repository can stop that. `.github/CODEOWNERS` names who must review, but it only blocks a merge if a ruleset on `main` requires a pull request and review from code owners. Anyone who can bypass that ruleset can bypass the gate. An organisation can also run the workflow from an organisation ruleset.
 * **A signature says who made the bundle, not that the scan was good.** If the runner or a scanner is compromised, the evidence is too. `verify` can't recompute the exit codes, the time, or (without `--target`) the hash of what was scanned.
+* **The gate doesn't judge its own tools.** Semgrep, checkov and what they need are locked by checksum in `.github/actions/install-scanners`, so nobody can slip in another version, but Trivy doesn't read those lists. On 2026-12-29 it knew of critical flaws in packages they bring along: PyJWT with semgrep 1.157.0, orjson with checkov 3.2.513.
 * **An unsigned bundle proves nothing about its origin.** Pull request bundles are unsigned, because code from a branch must not run beside a signing token. Bundles from `main` are signed keyless; verify those with `--issuer https://token.actions.githubusercontent.com` and `--identity https://github.com/<owner>/<repo>/.github/workflows/evidence.yml@refs/heads/main`.
 * **PASS means the scanners found nothing over the threshold.** They miss things, and the rules in `.semgrep.yml` are a small Python set. Code that semgrep can't parse is noted in the record, not blocked.
-* **Unread dependencies are only noticed for Python, npm, Maven, Gradle, Go and Rust**, only in a folder (not an image), and only if the policy runs an `sca` scanner. Development-only dependencies (`devDependencies`, `dependency-groups`) are not checked. A lock file that no longer matches the project is not detected, and `node_modules` and `.venv` are not searched.
+* **Unread dependencies are only noticed for the kinds of project in the [table above](#which-lock-files-count)**, only in a folder (not an image), and only if the policy runs an `sca` scanner. Development-only dependencies (`devDependencies`, `dependency-groups`, `require-dev`, extras called `dev`, `test`, `docs` and the like) are not checked, nor are Cargo's `build-dependencies`, which Trivy leaves out. Dependencies that a project file pulls in from yet another file (an MSBuild `Import`, a Gradle `apply from`) are only noticed if the project file itself names one too. That a lock file has every declared package is checked by name, not by version, and only for Python, npm, Cargo, Composer and .NET projects. A lock file that is out of date in another way is not detected, and `node_modules`, `.venv` and a `vendor` folder filled by Composer are not searched.
 * **Bundles from an older format** need the Sentinel version that wrote them; `verify` says so.
 * **An accepted code finding covers its rule in the whole file.** A second `eval` in the same file is accepted too.
 * **`author` in a VEX file is only text.** What makes it count is that the file is in the policy folder, which only reviewed changes reach. The statement's product is not checked against yours, only the vulnerable package is.
 * **For an image given by tag, `input_hash` covers the name, not the content.** The record says so (`reference-only`). Scan by digest to pin the content.
+* **Trivy looks for secrets in most files, not all.** It leaves out `node_modules`, lock files, `go.mod`, `go.sum`, and pictures, PDFs and archives, by their extension. Semgrep's rules look at Python only.
 * **`#checkov:skip` comments** are listed in the record, not blocked.
 * **Rules fetched from a registry** (`--config p/python`) are not in the policy hash. Use rule files.
 
@@ -125,4 +170,4 @@ A pull request can't weaken the gate by editing `sentinel.yaml` or the rules, wi
 
 Development: `pip install -e ".[dev]"`, then `ruff check . && mypy && pytest`. `tests/redteam/` tries to get a bad release past the real CLI.
 
-`requirements.txt` locks the versions CI installs, and is what Trivy checks. After changing the dependencies in `pyproject.toml`, or to take newer versions, refresh it with [uv](https://docs.astral.sh/uv/): `uv pip compile pyproject.toml --universal --python-version 3.12 --generate-hashes --upgrade -o requirements.txt`.
+`requirements.txt` locks the versions CI installs, and is what Trivy checks. After changing the dependencies in `pyproject.toml`, or to take newer versions, refresh it with [uv](https://docs.astral.sh/uv/): `uv pip compile pyproject.toml --universal --python-version 3.12 --generate-hashes --upgrade -o requirements.txt`. The lists for the scanners and the build tools say at the top how to refresh them.

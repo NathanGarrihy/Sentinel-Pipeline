@@ -12,6 +12,7 @@ import subprocess
 import sys
 import zipfile
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -64,7 +65,8 @@ here = pathlib.Path({home!r})
 name = {name!r}
 args = sys.argv[1:]
 if args[:1] in (["--version"], ["version"], ["-v"]):
-    print("1.0.0")
+    answer = here / (name + ".version")
+    print(answer.read_text() if answer.exists() else "1.0.0")
     sys.exit(0)
 with (here / (name + ".calls")).open("a") as log:
     log.write(json.dumps({{"argv": args, "cwd": str(pathlib.Path.cwd())}}) + "\\n")
@@ -186,8 +188,10 @@ class Gate:
             [str(self.tools / name), *args], cwd=self.project, capture_output=True, text=True
         ).stdout
 
-    def run(self, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-        env = {
+    def run(
+        self, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        clean_env = {
             "PATH": f"{self.tools}:/usr/bin:/bin",
             "HOME": str(self.root),
             "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
@@ -197,7 +201,7 @@ class Gate:
         return subprocess.run(
             [sys.executable, "-c", "from sentinel.cli.main import app; app()", *args],
             cwd=cwd or self.project,
-            env=env,
+            env={**clean_env, **(env or {})},
             capture_output=True,
             text=True,
             errors="replace",
@@ -211,9 +215,10 @@ class Gate:
         pre: tuple[str, ...] = (),
         sign: bool = False,
         output: str = "../evidence.zip",
+        env: dict[str, str] | None = None,
     ) -> Outcome:
         flags = [] if sign else ["--skip-signing"]
-        done = self.run(*pre, "scan", "--output", output, *flags, *options, "--", target)
+        done = self.run(*pre, "scan", "--output", output, *flags, *options, "--", target, env=env)
         bundle = self.project / output
         return Outcome(done.returncode, done.stdout + done.stderr, bundle)
 
@@ -230,4 +235,7 @@ def gate(tmp_path: Path) -> Gate:
     for name in COMMANDS:
         built.tool(name)
     built.tool("cosign")
+    # Fresh data, or this repository's own policy would block everything for that reason alone.
+    fresh = {"Version": "0.69.3", "VulnerabilityDB": {"UpdatedAt": datetime.now(UTC).isoformat()}}
+    (tools / "trivy.version").write_text(json.dumps(fresh))
     return built

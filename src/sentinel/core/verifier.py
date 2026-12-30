@@ -19,6 +19,7 @@ import zipfile
 import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
@@ -30,6 +31,7 @@ from sentinel.core.bundler import (
     MANIFEST,
     SIGNATURE,
     SIGNING_STATUS,
+    database_path,
     pdr_path,
     stderr_path,
 )
@@ -37,7 +39,7 @@ from sentinel.core.config import ConfigParseError, ScannerConfig
 from sentinel.core.executor import ExecutorProtocol, make_result
 from sentinel.core.hashing import DIRECTORY, hash_target, sha256_hex
 from sentinel.core.inventory import take_inventory
-from sentinel.core.orchestrator import inject_target
+from sentinel.core.orchestrator import has_database, inject_target
 from sentinel.core.pdr_factory import build_pdr, evidence_path, overall_verdict
 from sentinel.core.policy import SAFE_NAME, Policy
 from sentinel.models.inventory import Inventory
@@ -45,6 +47,9 @@ from sentinel.models.pdr import PDR_SCHEMA_VERSION, Decision, PolicyDecisionReco
 from sentinel.models.scan_result import ScanResult
 
 MAX_TOTAL_BYTES = 512 * 1024 * 1024
+
+# How far the clock of the machine that scanned may be ahead of this one.
+CLOCK_SKEW = timedelta(minutes=5)
 
 
 class BundleError(Exception):
@@ -59,6 +64,7 @@ class Contents:
     policy_sha256: str
     pdrs: tuple[PolicyDecisionRecord, ...]
     inventory: Inventory
+    required: frozenset[str]  # scanners that can block
 
 
 def read_bundle(path: Path) -> dict[str, bytes]:
@@ -152,7 +158,9 @@ def check_contents(files: Mapping[str, bytes]) -> Contents:
     expected = {INVENTORY, *(f"{prefix}{name}" for name in policy.files)}
     pdrs = []
     for scanner in policy.config.scanners:
-        paths = (pdr_path(scanner.name), evidence_path(scanner.name), stderr_path(scanner.name))
+        paths = [pdr_path(scanner.name), evidence_path(scanner.name), stderr_path(scanner.name)]
+        if has_database(scanner.name):
+            paths.append(database_path(scanner.name))
         for path in paths:
             if path not in files:
                 raise BundleError(f"{path} is missing, though the policy runs {scanner.name}")
@@ -170,7 +178,13 @@ def check_contents(files: Mapping[str, bytes]) -> Contents:
     if any((pdr.input_hash_kind == DIRECTORY) != (inventory.kind == "folder") for pdr in pdrs):
         raise BundleError(f"{INVENTORY} and the records disagree on what kind of target it was")
 
-    contents = Contents(overall_verdict(policy, pdrs), policy.sha256, tuple(pdrs), inventory)
+    contents = Contents(
+        verdict=overall_verdict(policy, pdrs),
+        policy_sha256=policy.sha256,
+        pdrs=tuple(pdrs),
+        inventory=inventory,
+        required=frozenset(s.name for s in policy.config.scanners if s.required),
+    )
     for key, actual in (
         ("verdict", contents.verdict),
         ("policy_sha256", policy.sha256),
@@ -242,6 +256,7 @@ def _check_pdr(
         result=make_result(
             files[evidence_path(scanner.name)], files[stderr_path(scanner.name)], stated.exit_code
         ),
+        database=files.get(database_path(scanner.name)),
     )
     target_hash = (stated.input_hash_kind, stated.input_hash)
     rebuilt = build_pdr(scan_result, policy, target_hash, inventory, now=stated.timestamp)
@@ -265,6 +280,34 @@ def check_target(contents: Contents, target: str) -> None:
         raise BundleError(f"{target} is not what was scanned: its hash is {digest} ({kind})")
     if take_inventory(target) != contents.inventory:
         raise BundleError(f"{INVENTORY} does not describe {target}")
+
+
+def expired_since(contents: Contents, today: date) -> list[str]:
+    """Risks that a decision rests on and that were accepted only until a day now past."""
+    return [
+        f"{a.finding}, accepted by {a.accepted_by} until {a.expires}"
+        for pdr in contents.pdrs
+        if pdr.scanner in contents.required
+        for a in pdr.accepted
+        if a.expires and a.expires < today
+    ]
+
+
+def why_stale(contents: Contents, max_age_days: int, now: datetime) -> str | None:
+    """Why a bundle that was right when it was made should not open a gate now, or None.
+
+    The time is the one its signer wrote down, so this only means something once the
+    signature was checked.
+    """
+    oldest = min(pdr.timestamp for pdr in contents.pdrs)
+    if max(pdr.timestamp for pdr in contents.pdrs) > now + CLOCK_SKEW:
+        return "it is dated in the future"
+    if now - oldest > timedelta(days=max_age_days):
+        day = oldest.astimezone(UTC).date()
+        return f"it was decided {(now - oldest).days} days ago, on {day}"
+    if expired := expired_since(contents, now.astimezone(UTC).date()):
+        return f"it rests on an acceptance that has expired: {'; '.join(expired)}"
+    return None
 
 
 Signature = Literal["verified", "unsigned", "not checked"]

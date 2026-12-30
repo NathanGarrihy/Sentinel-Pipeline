@@ -3,6 +3,8 @@
 !src
 !pyproject.toml
 !requirements.txt
+!.github/build-tools/requirements.txt
+!.github/actions/install-scanners/*.txt
 !sentinel.yaml
 !.semgrep.yml
 !.trivy-secrets.yml

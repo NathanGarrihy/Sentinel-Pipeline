@@ -13,6 +13,7 @@ def _pdr(**fields: object) -> PolicyDecisionRecord:
     complete = {
         "schema_version": "2", "scanner": "semgrep", "scanner_type": "sast",
         "tool_version": None, "command": ("semgrep", "/src"), "exit_code": 0, "target": "/src",
+        "database_date": None,
         "input_hash_kind": "directory-tree-sha256", "policy_sha256": "p", "evidence_sha256": "e",
         "reason": "r", "finding_count": 0, "over_threshold": (), "accepted": (), "notes": (),
     }

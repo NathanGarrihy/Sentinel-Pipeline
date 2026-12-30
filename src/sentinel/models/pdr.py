@@ -11,7 +11,7 @@ class Decision(StrEnum):
     WARNING_ACCEPTED = "WARNING_ACCEPTED"
 
 
-PDR_SCHEMA_VERSION = "3"
+PDR_SCHEMA_VERSION = "4"
 
 
 class PolicyDecisionRecord(BaseModel):
@@ -28,9 +28,11 @@ class PolicyDecisionRecord(BaseModel):
         policy_sha256: Digest of the policy files that judged this scan (policy/ in the bundle).
         evidence_path: Raw scanner output in the bundle.
         evidence_sha256: SHA-256 of that file.
+        database_date: When the vulnerability data that the scanner used was made. None if it
+            uses none, or didn't say.
         exit_code: What the scanner exited with. It only tells "ran" from "broke".
         finding_count: Everything the scanner reported, below the threshold or not, plus the
-            dependency files that it should have read and didn't.
+            dependency files that it should have read and didn't, and data that is too old.
         over_threshold: Findings that block the release.
         accepted: Findings that would block, but were accepted by a named person or VEX author.
         notes: Anything a reader should know, e.g. files the scanner could not parse.
@@ -45,6 +47,7 @@ class PolicyDecisionRecord(BaseModel):
     tool_version: str | None
     command: tuple[str, ...]
     exit_code: int
+    database_date: AwareDatetime | None
     target: str
     input_hash: str
     input_hash_kind: str

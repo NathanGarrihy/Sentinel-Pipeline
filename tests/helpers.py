@@ -17,6 +17,7 @@ def make_inventory(*unpinned: str, pinned: tuple[str, ...] = (), **sources: int)
         dependency_files=tuple(DependencyFile(path=p, pinned=ok) for p, ok in sorted(files)),
         source_files={f".{suffix}": n for suffix, n in sources.items()},
         skipped=(),
+        out_of_reach=(),
     )
 
 
@@ -52,6 +53,7 @@ def make_scan_result(
     stdout: str = '{"results": []}',
     exit_code: int = 0,
     target: str = "/src",
+    database: bytes | None = None,
 ) -> ScanResult:
     return ScanResult(
         scanner_name=name,
@@ -59,4 +61,5 @@ def make_scan_result(
         command=(name, target),
         target=target,
         result=make_result(stdout.encode(), b"", exit_code),
+        database=database,
     )
