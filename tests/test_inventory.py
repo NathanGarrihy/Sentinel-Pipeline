@@ -275,6 +275,17 @@ def test_source_files_are_counted(tmp_path: Path) -> None:
     assert take_inventory(str(tmp_path)).source_files == {".java": 1, ".py": 2}
 
 
+def test_python_files_with_a_byte_order_mark_are_named(tmp_path: Path) -> None:
+    mark = b"\xef\xbb\xbf"
+    for name in ("a.py", "b/c.PY", "d.pyi", ".venv/e.py", "node_modules/f.py", "g.js"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_bytes(mark + b"eval(x)\n")
+    (tmp_path / "plain.py").write_bytes(b"x = 1  # " + mark)
+    (tmp_path / "empty.py").write_bytes(b"")
+    marked = take_inventory(str(tmp_path)).marked
+    assert marked == (".venv/e.py", "a.py", "b/c.PY", "d.pyi", "node_modules/f.py")
+
+
 def test_an_image_or_a_file_is_not_looked_into(tmp_path: Path) -> None:
     _write(tmp_path, "requirements.txt", "flask")
     for target in ("alpine:3", str(tmp_path / "requirements.txt")):
