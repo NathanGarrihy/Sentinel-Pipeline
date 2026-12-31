@@ -159,6 +159,55 @@ def test_a_token_that_can_write_runs_nothing_from_the_repository() -> None:
             assert not re.search(r"\b(sentinel (scan|verify|report)|pip|python)\b", runs(step))
 
 
+def publishers() -> list[tuple[str, dict, dict]]:
+    found = [
+        (name, job, workflow)
+        for name, job, workflow in jobs()
+        if "packages" in (job.get("permissions", workflow.get("permissions")) or {})
+    ]
+    assert found, "no job publishes an image"
+    return found
+
+
+def test_an_image_is_only_published_if_the_gate_let_its_code_through() -> None:
+    for name, job, workflow in publishers():
+        assert list(workflow["on"]) == ["push"], name
+        assert workflow["on"]["push"] == {"branches": ["main"]}, name
+        before = []
+        while "needs" in job:
+            assert "if" not in job, f"{name} may run although an earlier job failed"
+            before.append(job["needs"])
+            job = workflow["jobs"][job["needs"]]
+        gate = [s for s in job["steps"] if SCANS.search(runs(s))]
+        assert before and gate, f"{name} does not wait for a scan"
+
+
+def test_what_can_publish_an_image_does_not_run_it_or_the_repository() -> None:
+    """The image installs 160 packages. One bad one could sign and publish what it likes."""
+    for name, job, _ in publishers():
+        for step in job["steps"]:
+            uses = step.get("uses", "")
+            assert not uses.startswith("./") and "actions/checkout" not in uses, name
+            assert not re.search(r"\bdocker (run|build|compose|exec)\b|\bpip\b", runs(step)), name
+
+
+def test_what_builds_the_image_can_neither_sign_nor_publish() -> None:
+    builders = [j for j in jobs() if any("docker build" in runs(s) for s in j[1]["steps"])]
+    assert builders
+    for name, job, _ in builders:
+        assert job.get("permissions") == {"contents": "read"}, name
+
+
+def test_an_image_is_signed_by_digest_and_checked_before_it_becomes_the_latest() -> None:
+    commands = [runs(s) for _, job, _ in publishers() for s in job["steps"]]
+    scripts = [c for c in commands if "docker push" in c]
+    assert scripts
+    for script in scripts:
+        assert re.search(r'cosign sign --yes "\$digest"', script)
+        verified = script.index("--certificate-identity")
+        assert script.index("cosign sign") < verified < script.index(":latest")
+
+
 def test_every_signed_bundle_is_kept_even_if_the_gate_said_fail() -> None:
     """Workflow artifacts are gone after 90 days. What was blocked, and why, is evidence too."""
     for name, job, workflow in jobs():
