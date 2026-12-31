@@ -22,18 +22,18 @@ RUN python -m venv /opt/checkov \
 FROM base AS downloads
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
 WORKDIR /downloads
-RUN VERSION=0.69.3 \
-    SHA256=1816b632dfe529869c740c0913e36bd1629cb7688bd5634f4a858c1d57c88b75 \
+RUN VERSION=0.77.0 \
+    SHA256=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 \
     && curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${VERSION}/trivy_${VERSION}_Linux-64bit.tar.gz" -o trivy.tar.gz \
     && echo "${SHA256}  trivy.tar.gz" | sha256sum --check \
     && tar -xzf trivy.tar.gz -C /usr/local/bin trivy
-RUN VERSION=1.42.3 \
-    SHA256=0d6be741479eddd2c8644a288990c04f3df0d609bbc1599a005532a9dff63509 \
+RUN VERSION=1.58.0 \
+    SHA256=8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8 \
     && curl -fsSL "https://github.com/anchore/syft/releases/download/v${VERSION}/syft_${VERSION}_linux_amd64.tar.gz" -o syft.tar.gz \
     && echo "${SHA256}  syft.tar.gz" | sha256sum --check \
     && tar -xzf syft.tar.gz -C /usr/local/bin syft
-RUN VERSION=2.4.1 \
-    SHA256=8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b \
+RUN VERSION=3.1.7 \
+    SHA256=51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe \
     && curl -fsSL "https://github.com/sigstore/cosign/releases/download/v${VERSION}/cosign-linux-amd64" -o cosign \
     && echo "${SHA256}  cosign" | sha256sum --check \
     && install -m 755 cosign /usr/local/bin/cosign

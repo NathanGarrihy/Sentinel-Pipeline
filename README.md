@@ -59,7 +59,7 @@ Dependencies that no scanner read are a finding too, called `unscanned-dependenc
 
 `byte-order-mark` means that a Python file starts with an invisible mark (the bytes `EF BB BF`), which some Windows editors add. Semgrep can miss the first statement after it, and says nothing about it. Save the file as "UTF-8" without "BOM", or accept the finding with the file's path as its `package`.
 
-To see a signature checked without a CI identity, use a key pair:
+To see a signature checked without a CI identity, use a key pair (this needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3):
 
 ```bash
 cosign generate-key-pair
@@ -76,7 +76,7 @@ Write the bundle outside the scanned folder (`-o`) if you want to use `--target`
 For people, `sentinel report evidence.zip -o report.md` writes the same as a readable report: the verdict, each decision with its reason, what blocked, and who accepted what until when. It doesn't check the signature. The workflows show it on the summary page of each run.
 
 ### Where the evidence is kept
-Each merge to `main` leaves a release named `evidence-<commit>-<run>` with the signed `evidence.zip`, also if the gate said FAIL. Workflow artifacts would be gone after 90 days; releases stay until somebody deletes them. To check an old one, install Sentinel from the commit its tag points to, which is the version that wrote it:
+Each merge to `main` leaves a release named `evidence-<commit>-<run>` with the signed `evidence.zip`, also if the gate said FAIL. Workflow artifacts would be gone after 90 days; releases stay until somebody deletes them. To check an old one, install Sentinel from the commit its tag points to, which is the version that wrote it. Cosign 3 checks all of them; cosign 2 only checks those from before the change to cosign 3.
 
 ```bash
 git checkout evidence-<commit>-<run> && pip install .
@@ -87,7 +87,7 @@ sentinel verify evidence.zip --issuer https://token.actions.githubusercontent.co
 Switch on **Settings → Releases → Enable release immutability** first: it only covers releases made afterwards. Then nobody can change the file or move the tag. An administrator can still delete a whole release, so if you must prove that nothing is missing, also copy the bundles to storage that refuses deletion (such as S3 Object Lock). In a public repository the evidence is public too.
 
 ### With Docker
-The image holds Sentinel, the four scanners and cosign, in the versions CI uses (linux/amd64). Each merge to `main` that the gate lets through publishes it, signed by the same workflow as the evidence. Check the signature once, then use the image by its digest, so that it stays the one you checked:
+The image holds Sentinel, the four scanners and cosign, in the versions CI uses (linux/amd64). Each merge to `main` that the gate lets through publishes it, signed by the same workflow as the evidence. Check the signature once, then use the image by its digest, so that it stays the one you checked (with cosign 3; cosign 2 finds no signature):
 
 ```bash
 IMAGE=ghcr.io/nathangarrihy/sentinel-pipeline
@@ -155,17 +155,13 @@ A file that declares dependencies needs one of these beside it, read by Trivy. W
 | Committed packages | `*.jar`, `*.war`, `*.ear`, `*.aar`, `*.whl`, `*.egg`, `*.nupkg`, `*.gem` | nothing: Trivy doesn't open them. The Gradle and Maven wrappers, in their usual place, don't count |
 | conda | `environment.yml` | nothing: Trivy lists the packages but has no vulnerability data for them |
 
-The lock file must also have the packages that the project declares. If the record says that some were not seen in it, the lock file is out of date, or Trivy left them out, which it does without saying so. Seen with 0.69.3:
-
-* what only a member of a uv workspace needs, not the root: lock that member on its own;
-* `[project.optional-dependencies]` in a Poetry project: use `[tool.poetry.extras]`;
-* a crate used under another name (`package = "…"`), and `optionalDependencies` with pnpm: accept the finding, after a look at those packages.
+The lock file must also have the packages that the project declares. If the record says that some were not seen in it, the lock file is out of date, or Trivy left them out, which it does without saying so. Seen with 0.77.0: `optionalDependencies` with pnpm. Accept the finding, after a look at those packages. Older versions leave out more, such as what only a member of a uv workspace needs.
 
 ### What it does not prove
 * **A pull request can edit the workflow file itself.** Nothing inside the repository can stop that. `.github/CODEOWNERS` names who must review, but it only blocks a merge if a ruleset on `main` requires a pull request and review from code owners. Anyone who can bypass that ruleset can bypass the gate. An organisation can also run the workflow from an organisation ruleset.
 * **A signature says who made the bundle, not that the scan was good.** If the runner or a scanner is compromised, the evidence is too. `verify` can't recompute the exit codes, the time, or (without `--target`) the hash of what was scanned.
 * **The gate doesn't judge its own tools.** Semgrep, checkov and what they need are locked by checksum in `.github/actions/install-scanners`, so nobody can slip in another version, but Trivy doesn't read those lists. On 2026-12-30 it knew of a critical flaw in orjson, which checkov 3.2.513 brings along, and a high one in mcp, which semgrep 1.190.0 does. No release of orjson fixes it, and semgrep demands that version of mcp. These scans should not reach either flaw: orjson's is in writing JSON, and checkov's AWS checks only use it to read; mcp's is in the login of an MCP client, which a scan doesn't start.
-* **The Docker image has known flaws.** On 2026-12-31 Trivy listed 5 critical and 286 high ones in it. Four critical and 229 high ones are in the libraries that the programs trivy 0.69.3, syft 1.42.3 and cosign 2.4.1 are built with, and most of those have a fix in a newer library. 54 high ones are in Debian's packages, without a fix. The rest are those of orjson and mcp above. Nobody has checked which of them a scan can reach. The gate doesn't look at the image.
+* **The Docker image has known flaws.** On 2026-12-31 Trivy listed 1 critical and 69 high ones in it. 54 high ones are in Debian's packages, without a fix. 12 high ones are in the libraries that the programs trivy 0.77.0, syft 1.58.0 and cosign 3.1.7 are built with, and have a fix in a newer library. The rest are those of orjson and mcp above. Nobody has checked which of them a scan can reach. The gate doesn't look at the image.
 * **An unsigned bundle proves nothing about its origin.** Pull request bundles are unsigned, because code from a branch must not run beside a signing token. Bundles from `main` are signed keyless; verify those with `--issuer https://token.actions.githubusercontent.com` and `--identity https://github.com/<owner>/<repo>/.github/workflows/evidence.yml@refs/heads/main`.
 * **PASS means the scanners found nothing over the threshold.** They miss things, and the rules in `.semgrep.yml` are a small Python set. Code that semgrep can't parse is noted in the record, not blocked.
 * **Unread dependencies are only noticed for the kinds of project in the [table above](#which-lock-files-count)**, only in a folder (not an image), and only if the policy runs an `sca` scanner. Development-only dependencies (`devDependencies`, `dependency-groups`, `require-dev`, extras called `dev`, `test`, `docs` and the like) are not checked, nor are Cargo's `build-dependencies`, which Trivy leaves out. Dependencies that a project file pulls in from yet another file (an MSBuild `Import`, a Gradle `apply from`) are only noticed if the project file itself names one too. That a lock file has every declared package is checked by name, not by version, and only for Python, npm, Cargo, Composer and .NET projects. A lock file that is out of date in another way is not detected, and `node_modules`, `.venv` and a `vendor` folder filled by Composer are not searched.

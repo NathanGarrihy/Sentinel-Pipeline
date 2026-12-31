@@ -1,6 +1,6 @@
 """What counts as declaring dependencies, and what counts as having read them.
 
-The rules for what trivy leaves out were tried on the real trivy 0.69.3.
+The rules for what trivy leaves out were tried on the real trivy 0.69.3 and 0.77.0.
 """
 
 import time
@@ -104,6 +104,8 @@ def test_declares_nothing(tmp_path: Path, name: str, text: str) -> None:
     [
         ("flask==3.0.0", True),
         ("Flask[async] == 3.0.0 ; python_version > '3'  # why", True),
+        ("flask[async, dot-env]==3.0.0", True),
+        ("flask[a;b]==3.0.0", False),  # trivy 0.77.0 skips it without a word
         ("flask==3.0.0 \\\n    --hash=sha256:aa \\\n    --hash=sha256:bb", True),
         ("-r ../common/requirements.txt\nflask==3.0.0", True),
         ("-c constraints.txt\nflask==3.0.0", True),

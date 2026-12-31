@@ -181,6 +181,24 @@ class TestSigning:
         assert result.signing_error is not None
         assert "2" in result.signing_error
 
+    def test_signing_with_a_key_uploads_nothing(self, tmp_path: Path) -> None:
+        """Cosign 3 refuses --tlog-upload=false. A configuration without services does the same."""
+        configs = []
+
+        def sign(command: list[str]) -> ExecutionResult:
+            config = Path(command[command.index("--signing-config") + 1])
+            configs.append(json.loads(config.read_text(encoding="utf-8")))
+            Path(command[command.index("--bundle") + 1]).write_text("signature", encoding="utf-8")
+            return make_result(b"", b"", 0)
+
+        executor = MagicMock()
+        executor.execute.side_effect = sign
+        result = _build(tmp_path / "evidence.zip", executor, signing_key=tmp_path / "cosign.key")
+        assert result.signing_status == "signed"
+        assert configs == [
+            {"mediaType": "application/vnd.dev.sigstore.signingconfig.v0.2+json"}
+        ]
+
     def test_skip_signing_returns_skipped_status(self, tmp_path: Path) -> None:
         result = _build(tmp_path / "evidence.zip", MagicMock(), skip_signing=True)
         assert result.signing_status == "skipped"

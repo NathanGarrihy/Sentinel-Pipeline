@@ -7,8 +7,9 @@ The files come from the code being judged. They are only parsed as data, and one
 parsed counts as declaring dependencies: at worst that blocks a release that was fine.
 
 A lock file only answers for a declaration if it has the declared packages. It may be out of
-date, and trivy leaves packages out even of a good one, without saying so. Seen with 0.69.3: what
-only a member of a uv workspace needs, extras of Poetry 2, renamed crates.
+date, and trivy leaves packages out even of a good one, without saying so. Seen with 0.77.0:
+optional packages with pnpm. Seen with 0.69.3, and mended since: what only a member of a uv
+workspace needs, extras of Poetry 2, renamed crates.
 
 Not counted: dependencies that are only for development (npm "devDependencies", Python
 "dependency-groups" and extras called "dev" or "test", Composer "require-dev", Dart
@@ -202,11 +203,12 @@ def _is_requirements(name: str, folder: str) -> bool:
     return in_name and name.endswith((".txt", ".in"))
 
 
-# The only form trivy reads in full: one exact version, maybe with a marker and hashes.
+# The only form trivy reads in full: one exact version, maybe with a marker and hashes. It skips
+# a line with anything else than names between the brackets, without a word.
 # "*+" and "++" never give back what they matched. With plain "*" and "+", one very long line made
 # to almost match would keep the gate busy for hours.
 _PINNED = re.compile(
-    r"[\w.-]++\s*+(\[[^\]]*+\]\s*+)?==\s*+[^\s*,;=]++(\s*+;[^#]*+|(\s++--hash[= ]\S++)*+)",
+    r"[\w.-]++\s*+(\[[\w\s,.-]*+\]\s*+)?==\s*+[^\s*,;=]++(\s*+;[^#]*+|(\s++--hash[= ]\S++)*+)",
     re.ASCII,
 )
 
