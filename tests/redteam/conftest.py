@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.redteam import fake_cosign
+
 REPO = Path(__file__).resolve().parents[2]
 
 CLEAN = {
@@ -154,6 +156,12 @@ class Gate:
         path.write_text(body)
         path.chmod(0o755)
 
+    def install_cosign(self) -> None:
+        """One that checks signatures. "cosign.pub" is the key of whoever signs the bundles."""
+        script = Path(fake_cosign.__file__).read_text(encoding="utf-8")
+        self.script("cosign", f"#!{sys.executable} -I\n{script}")
+        (self.root / "cosign.pub").write_text(fake_cosign.KEYLESS)
+
     def calls(self, name: str) -> list[dict]:
         log = self.tools / f"{name}.calls"
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
@@ -225,13 +233,17 @@ class Gate:
 
 @pytest.fixture()
 def gate(tmp_path: Path) -> Gate:
-    project = tmp_path / "project"
-    tools = tmp_path / "tools"
+    return make_gate(tmp_path)
+
+
+def make_gate(root: Path) -> Gate:
+    project = root / "project"
+    tools = root / "tools"
     project.mkdir()
     tools.mkdir()
     (project / "app.py").write_text("print('hello')\n")
     (project / ".semgrep.yml").write_text("rules: []\n")
-    built = Gate(tmp_path, project, tools)
+    built = Gate(root, project, tools)
     for name in COMMANDS:
         built.tool(name)
     built.tool("cosign")

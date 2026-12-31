@@ -54,7 +54,7 @@ The `evidence.zip` must follow this structure:
 ### Rule D: Configuration
 Scanners and the policy (thresholds, accepted risks, VEX) are defined in sentinel.yaml. Unknown keys are errors.
 
-Pre-Flight Check: `scan` and `verify-env` check that the scanners in sentinel.yaml and the signing tool are in $PATH. `verify` needs only cosign, and only for signed bundles.
+Pre-Flight Check: `scan` and `verify-env` check that the scanners in sentinel.yaml and the signing tool are in $PATH. `verify` needs only cosign, and only for signed bundles; `admit` always needs it.
 
 ### Rule E: Policy authority
 Code that is being judged must not influence how it is judged. In CI, Sentinel, `sentinel.yaml` and the rule files come from the base branch (`--policy-from`), and a job that runs pull request code never holds a signing token. A new scanner needs a check for settings files and ignore comments it would obey in the scanned code.
@@ -71,6 +71,7 @@ Code that is being judged must not influence how it is judged. In CI, Sentinel, 
 | `core/bundler.py` | Manifest, signature, zip |
 | `core/verifier.py` | Checks a bundle and judges it again |
 | `core/statement.py` | Bundle → the statement that is signed about an image built from that code |
+| `core/admission.py` | Does this bundle belong to this image? For `sentinel admit`, which must fail closed |
 | `core/report.py` | Bundle → Markdown for people. Text from the bundle only ever goes into `_code()` |
 
 `tests/redteam/` attacks the real CLI with fake scanners. Fix the code, not those tests.

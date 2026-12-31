@@ -79,9 +79,17 @@ def test_hash_check_covers_every_listed_file(files: dict[str, bytes], name: str)
         ("short reason", "short reason"),
         ("Error: " + "x" * 500 + "\nmain.go:74: the cause", "main.go:74: the cause"),
         ("y" * 500, "..." + "y" * 400),
+        (
+            "Flag --insecure-ignore-tlog has been deprecated, replace it\n"
+            "WARNING: Skipping tlog verification is an insecure practice.\n"
+            "Error: no signatures found\n"
+            "error during command execution: no signatures found\n",
+            "no signatures found",
+        ),
     ],
+    ids=["short", "long", "one-line", "cosign-3.1.7"],
 )
-def test_a_long_signature_error_is_not_cut_inside_a_line(said: str, shown: str) -> None:
+def test_a_signature_error_is_short_but_not_cut_inside_a_line(said: str, shown: str) -> None:
     executor = MagicMock()
     executor.execute.return_value = make_result(b"", said.encode(), 1)
     files = {"manifest.json": b"{}", "signature.cosign-bundle.json": SIGNATURE.encode()}

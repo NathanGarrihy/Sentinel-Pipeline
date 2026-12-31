@@ -1,6 +1,6 @@
 """Checks an evidence bundle: is it intact, does it add up, and who signed it?
 
-Three questions, in this order, each only asked if the one before was answered yes:
+`check_bundle` asks three questions, in this order, each only if the one before was answered yes:
 
     1. unpack           Is the zip exactly the files it claims to hold?
     2. check_contents   Do all hashes match, and do the decisions follow from the evidence
@@ -12,6 +12,7 @@ Without 3 the first two prove little: anyone can build a consistent bundle from 
 
 import io
 import json
+import re
 import stat
 import struct
 import tempfile
@@ -66,6 +67,38 @@ class Contents:
     pdrs: tuple[PolicyDecisionRecord, ...]
     inventory: Inventory
     required: frozenset[str]  # scanners that can block
+
+
+Signature = Literal["verified", "unsigned", "not checked"]
+
+
+def check_bundle(
+    data: bytes,
+    executor: ExecutorProtocol,
+    signer_options: list[str],
+    policy_sha256: str | None = None,
+    target: str | None = None,
+) -> tuple[Contents, Signature]:
+    """Check a bundle, from its bytes to its signature. What its gate said is not judged here.
+
+    Args:
+        data:           The zip file, from `load_bundle`.
+        executor:       Runs cosign.
+        signer_options: See `check_signature`.
+        policy_sha256:  If given, the policy that must have judged.
+        target:         If given, the local file or folder that must be what was scanned.
+
+    Raises:
+        BundleError: At the first thing that does not hold.
+        OSError: If the target can't be read.
+    """
+    files = unpack(data)
+    contents = check_contents(files)
+    if policy_sha256 and policy_sha256 != contents.policy_sha256:
+        raise BundleError("it was judged by another policy than the one you named")
+    if target:
+        check_target(contents, target)
+    return contents, check_signature(files, executor, signer_options)
 
 
 def read_bundle(path: Path) -> dict[str, bytes]:
@@ -323,9 +356,6 @@ def why_stale(contents: Contents, max_age_days: int, now: datetime) -> str | Non
     return None
 
 
-Signature = Literal["verified", "unsigned", "not checked"]
-
-
 def check_signature(
     files: Mapping[str, bytes], executor: ExecutorProtocol, signer_options: list[str]
 ) -> Signature:
@@ -358,8 +388,15 @@ def check_signature(
             + ["--bundle", str(Path(folder) / SIGNATURE), str(Path(folder) / MANIFEST)]
         )
     if result.exit_code != 0:
-        raise BundleError(f"the signature does not hold: {_ending(result.stderr)}")
+        raise BundleError(f"the signature does not hold: {cause(result.stderr)}")
     return "verified"
+
+
+def cause(said: str) -> str:
+    """Why cosign failed, without the warnings before it and without saying it twice."""
+    again = r"^(?:main\.go:\d+: )?error during command execution"
+    error = re.search(rf"^Error: (.*?)(?={again}|\Z)", said, re.MULTILINE | re.DOTALL)
+    return _ending(error[1] if error else said)
 
 
 def _ending(text: str, limit: int = 400) -> str:

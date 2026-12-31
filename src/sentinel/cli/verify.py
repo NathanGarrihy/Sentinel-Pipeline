@@ -6,55 +6,39 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
-from sentinel.cli.common import err_console, fail, load_policy_or_exit
+from sentinel.cli.common import (
+    EXIT_GATE_FAILED,
+    EXIT_INVALID,
+    EXIT_STALE,
+    EXIT_UNSIGNED,
+    MAX_DAYS,
+    Identity,
+    Issuer,
+    Key,
+    err_console,
+    named_policy_or_exit,
+    signer_options,
+)
 from sentinel.cli.scan import print_summary
 from sentinel.core.executor import ToolExecutor
 from sentinel.core.verifier import (
     BundleError,
-    check_contents,
-    check_signature,
-    check_target,
+    check_bundle,
     expired_since,
-    read_bundle,
+    load_bundle,
     why_stale,
 )
 from sentinel.models.pdr import Decision
 
 console = Console()
 
-EXIT_INVALID = 1
-EXIT_UNSIGNED = 3
-EXIT_GATE_FAILED = 4
-EXIT_STALE = 5
-
-
-def _signer_options(identity: str | None, issuer: str | None, key: Path | None) -> list[str]:
-    """Translate "who must have signed" into cosign's options."""
-    if key and (identity or issuer):
-        raise fail("use either --key, or --identity with --issuer")
-    if key:
-        # Signing with a key does not use the public log, so there is no log entry to check.
-        return ["--key", str(key.resolve()), "--insecure-ignore-tlog=true"]
-    if bool(identity) != bool(issuer):
-        raise fail("--identity and --issuer must be given together")
-    if identity and issuer:
-        return ["--certificate-identity", identity, "--certificate-oidc-issuer", issuer]
-    return []
-
 
 def verify(
     ctx: typer.Context,
     bundle: Annotated[Path, typer.Argument(help="Evidence bundle written by `sentinel scan`.")],
-    identity: Annotated[
-        str | None,
-        typer.Option("--identity", help="Exact signer identity, e.g. the workflow's URL and ref."),
-    ] = None,
-    issuer: Annotated[
-        str | None, typer.Option("--issuer", help="OIDC issuer that vouched for the identity.")
-    ] = None,
-    key: Annotated[
-        Path | None, typer.Option("--key", help="Cosign public key, if a key was used to sign.")
-    ] = None,
+    identity: Identity = None,
+    issuer: Issuer = None,
+    key: Key = None,
     target: Annotated[
         str | None,
         typer.Option("--target", help="Also check that this folder or file is what was scanned."),
@@ -64,7 +48,7 @@ def verify(
         typer.Option(
             "--max-age",
             min=1,
-            max=36_500,
+            max=MAX_DAYS,
             metavar="DAYS",
             help="For a deploy: also refuse a bundle that was decided longer ago than this, or "
             "that rests on an acceptance that has expired since.",
@@ -80,16 +64,16 @@ def verify(
     the release through. 1: not intact, or wrong signature. 3: intact, but unsigned or no
     signer given. 4: genuine, but the gate said FAIL. 5: genuine, but too old for --max-age.
     """
-    signer_options = _signer_options(identity, issuer, key)
-    required_policy = load_policy_or_exit(ctx) if ctx.obj["policy_named"] else None
+    signer = signer_options(identity, issuer, key)
+    policy = named_policy_or_exit(ctx)
     try:
-        files = read_bundle(bundle)
-        contents = check_contents(files)
-        if required_policy and required_policy.sha256 != contents.policy_sha256:
-            raise BundleError("it was judged by another policy than the one you named")
-        if target:
-            check_target(contents, target)
-        signature = check_signature(files, ToolExecutor(), signer_options)
+        contents, signature = check_bundle(
+            load_bundle(bundle),
+            ToolExecutor(),
+            signer,
+            policy_sha256=policy.sha256 if policy else None,
+            target=target,
+        )
     except (BundleError, OSError) as e:
         err_console.print(f"[red]REJECTED:[/red] {escape(str(e))}")
         raise typer.Exit(code=EXIT_INVALID) from None

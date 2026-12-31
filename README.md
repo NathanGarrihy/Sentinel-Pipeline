@@ -73,7 +73,7 @@ sentinel verify evidence.zip --key cosign.pub --target /tmp/demo
 
 Keep cosign up to date wherever you verify: `verify` asks the one in your `PATH`. Up to 3.1.2 and 2.6.4 it had [a flaw](https://github.com/sigstore/cosign/security/advisories/GHSA-fx35-mq7g-6g98) that let a forger bring the key to check a forged signature with. Sentinel refuses the old signature format that this needs, but 3.1.6 closed more holes.
 
-Before a deploy, also use `--target`, or a genuine bundle about other code would do, and `--max-age DAYS`, or an old one would. `--max-age` also refuses a bundle that rests on an accepted risk that has expired since. An auditor who looks at an old bundle leaves it out; expired acceptances are then only pointed out.
+Before a release, also use `--target`, or a genuine bundle about other code would do, and `--max-age DAYS`, or an old one would. For a container image, use [`sentinel admit`](#may-this-image-be-deployed) instead. `--max-age` also refuses a bundle that rests on an accepted risk that has expired since. An auditor who looks at an old bundle leaves it out; expired acceptances are then only pointed out.
 
 Write the bundle outside the scanned folder (`-o`) if you want to use `--target` afterwards, or the bundle itself changes the folder's hash.
 
@@ -138,6 +138,21 @@ cosign attest --type https://github.com/NathanGarrihy/Sentinel-Pipeline/release-
 ```
 
 The statement is about the source code, so it does not say that the image has no flaws. That the image was built from this commit is the word of whoever signed it; for the images here, that is the workflow.
+
+### May this image be deployed?
+```bash
+sentinel --policy-from <folder with your policy> admit <image>@sha256:<digest> \
+  --evidence evidence.zip --max-age 30 \
+  --issuer https://token.actions.githubusercontent.com \
+  --identity https://github.com/<owner>/<repo>/.github/workflows/evidence.yml@refs/heads/main
+```
+
+`admit` exits 0 only if the signer you name signed three things that belong together: the image, the evidence bundle, and a statement on the image that names this very bundle by its SHA-256. The bundle must also pass everything that `verify` checks, its gate must have let the code through, and that must not be longer ago than `--max-age`. The other exit codes mean the same as those of `verify`: 1, 4 and 5.
+
+* **Images are only named by digest.** A tag could point to another image a moment later. For the same reason, deploy the digest that was admitted, not a tag.
+* **One no is enough.** If the signer also says about this image that the gate said FAIL, it is refused, whichever bundle you bring.
+* **With `--policy-from`, exactly this policy must have judged.** After a change of the policy, code has to be judged again before its image gets in. Without it, any policy will do that the signer used.
+* **It only helps if nobody can go around it.** Run it in the one place that has the right to deploy, and take Sentinel and the policy from a branch that only reviewed changes reach.
 
 ## Policy
 Everything is in `sentinel.yaml`; a misspelt key is an error.

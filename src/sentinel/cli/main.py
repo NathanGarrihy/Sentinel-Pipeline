@@ -3,6 +3,7 @@ from typing import Annotated
 
 import typer
 
+from sentinel.cli.admit import admit
 from sentinel.cli.common import fail
 from sentinel.cli.report import report
 from sentinel.cli.scan import scan
@@ -51,6 +52,7 @@ app.command("scan")(scan)
 app.command("verify")(verify)
 app.command("report")(report)
 app.command("statement")(statement)
+app.command("admit")(admit)
 app.command("verify-env")(verify_env)
 
 if __name__ == "__main__":

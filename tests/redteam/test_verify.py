@@ -1,7 +1,4 @@
-"""`sentinel verify` is what a deployer relies on. Can a changed bundle get past it?
-
-The fake cosign keeps a digest of what it "signed", so a changed manifest fails like the real one.
-"""
+"""`sentinel verify` is what an auditor relies on. Can a changed bundle get past it?"""
 
 import hashlib
 import io
@@ -19,24 +16,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from tests.redteam.conftest import CLEAN, Gate, trivy_report, trivy_vuln
-
-FAKE_COSIGN = """#!{python} -I
-import hashlib, json, pathlib, sys
-args = sys.argv[1:]
-if args[:1] == ["version"]: sys.exit(0)
-blob = hashlib.sha256(pathlib.Path(args[-1]).read_bytes()).hexdigest()
-bundle = pathlib.Path(args[args.index("--bundle") + 1])
-signed = dict(mediaType="v0.3", verificationMaterial=dict(), messageSignature=dict(signature=blob))
-if args[0] == "sign-blob":
-    bundle.write_text(json.dumps(signed))
-    sys.exit()
-found = json.loads(bundle.read_text())
-# Up to 2.6.4 and 3.1.2, the real one believes a key that comes with a signature in the old format
-# (GHSA-fx35-mq7g-6g98). Go doesn't mind the case of names, nor names that it doesn't know.
-old = dict((name.lower(), value) for name, value in found.items())
-if "cert" in old and old.get("base64signature") == blob: sys.exit(0)
-if found != signed: sys.exit("invalid signature")
-"""
+from tests.redteam.fake_cosign import sign
 
 Files = dict[str, bytes]
 
@@ -44,8 +24,7 @@ Files = dict[str, bytes]
 @pytest.fixture()
 def signed(gate: Gate) -> Gate:
     """A project whose signed bundle says PASS."""
-    gate.script("cosign", FAKE_COSIGN.format(python=sys.executable))
-    (gate.root / "cosign.pub").write_text("key")
+    gate.install_cosign()
     gate.configure("trivy", "syft")
     outcome = gate.scan(sign=True)
     assert outcome.exit_code == 0, outcome.output[-600:]
@@ -151,8 +130,8 @@ def test_removing_the_signature_never_gives_success(signed: Gate) -> None:
 def forge(gate: Gate, **more: object) -> None:
     """Sign as somebody else, in cosign's old format, and bring the key to check it with."""
     files = load(gate)
-    manifest = hashlib.sha256(files["manifest.json"]).hexdigest()
-    forged = {"base64Signature": manifest, "cert": "the forger's public key", **more}
+    signature = sign("a forger", files["manifest.json"])
+    forged = {"base64Signature": signature, "cert": "a forger", **more}
     files["signature.cosign-bundle.json"] = json.dumps(forged).encode()
     save(gate, files)
 
