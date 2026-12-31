@@ -2,7 +2,7 @@
 
 Three questions, in this order, each only asked if the one before was answered yes:
 
-    1. read_bundle      Is the zip exactly the files it claims to hold?
+    1. unpack           Is the zip exactly the files it claims to hold?
     2. check_contents   Do all hashes match, and do the decisions follow from the evidence
                         and policy inside the bundle when they are worked out again?
     3. check_signature  Did the expected identity sign the manifest?
@@ -10,8 +10,8 @@ Three questions, in this order, each only asked if the one before was answered y
 Without 3 the first two prove little: anyone can build a consistent bundle from scratch.
 """
 
+import io
 import json
-import os
 import stat
 import struct
 import tempfile
@@ -21,7 +21,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, BinaryIO, Literal
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
@@ -69,6 +69,25 @@ class Contents:
 
 
 def read_bundle(path: Path) -> dict[str, bytes]:
+    """The files in a bundle on disk. See `unpack`."""
+    return unpack(load_bundle(path))
+
+
+def load_bundle(path: Path) -> bytes:
+    """Read the zip file once, so that what is hashed or checked first is what is used later.
+
+    Raises:
+        BundleError: If it can't be read, or is too large.
+    """
+    try:
+        if path.stat().st_size > MAX_TOTAL_BYTES:
+            raise BundleError("the zip is unreasonably large")
+        return path.read_bytes()
+    except OSError as exc:
+        raise BundleError(f"cannot read the zip: {exc}") from exc
+
+
+def unpack(data: bytes) -> dict[str, bytes]:
     """Read every file of the zip into memory, refusing anything ambiguous.
 
     A zip can be built so that two programs see different contents. So: no duplicate names,
@@ -78,7 +97,7 @@ def read_bundle(path: Path) -> dict[str, bytes]:
         BundleError: If the zip is damaged or uses any of those tricks.
     """
     try:
-        with zipfile.ZipFile(path) as zf:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
             entries = zf.infolist()
             names = [entry.filename for entry in entries]
             if len({name.casefold() for name in names}) != len(names):
@@ -87,7 +106,7 @@ def read_bundle(path: Path) -> dict[str, bytes]:
                 _check_entry(entry)
             if sum(entry.file_size for entry in entries) > MAX_TOTAL_BYTES:
                 raise BundleError("the zip is unreasonably large")
-            _check_layout(path, zf)
+            _check_layout(data, zf)
             return {entry.filename: zf.read(entry) for entry in entries}
     except (OSError, zipfile.BadZipFile, zlib.error, EOFError, struct.error) as exc:
         raise BundleError(f"cannot read the zip: {exc}") from exc
@@ -104,38 +123,31 @@ def _check_entry(entry: zipfile.ZipInfo) -> None:
         raise BundleError(f"{name} is a symbolic link")
 
 
-def _check_layout(path: Path, zf: zipfile.ZipFile) -> None:
+def _check_layout(data: bytes, zf: zipfile.ZipFile) -> None:
     """Check the raw bytes: file after file, then the index, then the end record.
 
     Python reads only the index at the end. Other programs read the header in front of each
     file, so both must say the same, and there must be no bytes that neither mentions. This
     accepts what `sentinel scan` writes; a bundle repacked by another tool may be refused.
     """
-    with path.open("rb") as stream:
-        position = 0
-        for entry in sorted(zf.infolist(), key=lambda e: e.header_offset):
-            name = entry.orig_filename.encode()
-            header = struct.pack(
-                "<HLLLHH", entry.compress_type, entry.CRC, entry.compress_size, entry.file_size,
-                len(name), 0,
-            )
-            stream.seek(position)
-            found = stream.read(30 + len(name))
-            # The header is: signature, version, flags, method, time and date, then sizes, name
-            if entry.header_offset != position or found[8:10] + found[14:] != header + name:
-                raise BundleError(f"the zip gives two accounts of {entry.filename}")
-            position += len(found) + entry.compress_size
+    position = 0
+    for entry in sorted(zf.infolist(), key=lambda e: e.header_offset):
+        name = entry.orig_filename.encode()
+        header = struct.pack(
+            "<HLLLHH", entry.compress_type, entry.CRC, entry.compress_size, entry.file_size,
+            len(name), 0,
+        )
+        found = data[position : position + 30 + len(name)]
+        # The header is: signature, version, flags, method, time and date, then sizes, name
+        if entry.header_offset != position or found[8:10] + found[14:] != header + name:
+            raise BundleError(f"the zip gives two accounts of {entry.filename}")
+        position += len(found) + entry.compress_size
 
-        index_size, index_start, comment_size = struct.unpack("<12xLLH", _last(stream, 22))
-        if position != index_start or index_start + index_size + 22 != stream.tell():
-            raise BundleError("the zip has bytes that belong to no listed file")
-        if comment_size:
-            raise BundleError("the zip has a comment")
-
-
-def _last(stream: BinaryIO, size: int) -> bytes:
-    stream.seek(-size, os.SEEK_END)
-    return stream.read()
+    index_size, index_start, comment_size = struct.unpack("<12xLLH", data[-22:])
+    if position != index_start or index_start + index_size + 22 != len(data):
+        raise BundleError("the zip has bytes that belong to no listed file")
+    if comment_size:
+        raise BundleError("the zip has a comment")
 
 
 def check_contents(files: Mapping[str, bytes]) -> Contents:

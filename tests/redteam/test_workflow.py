@@ -5,6 +5,7 @@ from pathlib import Path
 
 from ruamel.yaml import YAML
 
+from sentinel.models.statement import STATEMENT_TYPE
 from tests.redteam.conftest import REPO
 
 WORKFLOWS = sorted((REPO / ".github" / "workflows").glob("*.y*ml"))
@@ -156,7 +157,7 @@ def test_a_token_that_can_write_runs_nothing_from_the_repository() -> None:
         for step in job["steps"]:
             uses = step.get("uses", "")
             assert not uses.startswith("./") and "actions/checkout" not in uses, name
-            assert not re.search(r"\b(sentinel (scan|verify|report)|pip|python)\b", runs(step))
+            assert not re.search(r"\bsentinel [a-z]|\b(pip|python)\b", runs(step)), name
 
 
 def publishers() -> list[tuple[str, dict, dict]]:
@@ -169,17 +170,24 @@ def publishers() -> list[tuple[str, dict, dict]]:
     return found
 
 
+def needed(job: dict) -> list[str]:
+    needs = job.get("needs", [])
+    return [needs] if isinstance(needs, str) else needs
+
+
 def test_an_image_is_only_published_if_the_gate_let_its_code_through() -> None:
     for name, job, workflow in publishers():
         assert list(workflow["on"]) == ["push"], name
         assert workflow["on"]["push"] == {"branches": ["main"]}, name
-        before = []
-        while "needs" in job:
-            assert "if" not in job, f"{name} may run although an earlier job failed"
-            before.append(job["needs"])
-            job = workflow["jobs"][job["needs"]]
-        gate = [s for s in job["steps"] if SCANS.search(runs(s))]
-        assert before and gate, f"{name} does not wait for a scan"
+        before, waiting = {}, [job]
+        while waiting:
+            later = waiting.pop()
+            for earlier in needed(later):
+                assert "if" not in later, f"{name} may run although an earlier job failed"
+                before[earlier] = workflow["jobs"][earlier]
+                waiting.append(before[earlier])
+        gates = [j for j in before.values() if any(SCANS.search(runs(s)) for s in j["steps"])]
+        assert gates, f"{name} does not wait for a scan"
 
 
 def test_what_can_publish_an_image_does_not_run_it_or_the_repository() -> None:
@@ -203,9 +211,41 @@ def test_an_image_is_signed_by_digest_and_checked_before_it_becomes_the_latest()
     scripts = [c for c in commands if "docker push" in c]
     assert scripts
     for script in scripts:
-        assert re.search(r'cosign sign --yes "\$digest"', script)
-        verified = script.index("--certificate-identity")
-        assert script.index("cosign sign") < verified < script.index(":latest")
+        order = [
+            r'cosign sign --yes "\$digest"',
+            r'cosign attest --yes --type "\$STATEMENT_TYPE" .*"\$digest"',
+            r'cosign verify "\$digest" --certificate-identity',
+            r'cosign verify-attestation "\$digest" .*--certificate-identity',
+            ":latest",
+        ]
+        found = [re.search(pattern, script) for pattern in order]
+        assert all(found), order[found.index(None)]
+        places = [match.start() for match in found if match]
+        assert places == sorted(places)
+
+
+def test_the_statement_about_an_image_comes_from_the_job_that_judged_its_code() -> None:
+    """The job that builds the image runs 160 packages, and could replace any artifact."""
+    for _, job, workflow in publishers():
+        (step,) = [s for s in job["steps"] if "cosign attest" in runs(s)]
+        assert step["env"]["STATEMENT_TYPE"] == STATEMENT_TYPE
+        assert "$STATEMENT" in runs(step).split("cosign attest")[0]
+        source = re.fullmatch(
+            r"\$\{\{ needs\.([\w-]+)\.outputs\.(\w+) \}\}", step["env"]["STATEMENT"]
+        )
+        assert source
+        judge = workflow["jobs"][source[1]]
+        made_by = re.fullmatch(
+            r"\$\{\{ steps\.(\w+)\.outputs\.(\w+) \}\}", judge["outputs"][source[2]]
+        )
+        assert made_by
+        steps = judge["steps"]
+        (made,) = [n for n, s in enumerate(steps) if s.get("id") == made_by[1]]
+        assert "sentinel statement" in runs(steps[made])
+        assert '--commit "$GITHUB_SHA"' in runs(steps[made])
+        # Without a condition, GitHub skips a step if one before it failed: here, the gate
+        assert "if" not in steps[made] and "continue-on-error" not in steps[made]
+        assert any("exit 1" in runs(s) and ".outcome" in str(s.get("if")) for s in steps[:made])
 
 
 def test_every_signed_bundle_is_kept_even_if_the_gate_said_fail() -> None:

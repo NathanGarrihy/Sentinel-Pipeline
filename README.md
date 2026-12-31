@@ -118,6 +118,27 @@ docker run --rm --user "$(id -u):$(id -g)" \
 * **Scan a clean checkout**, without `.venv` or `node_modules`. A scanner that takes longer than its `timeout_seconds` (5 minutes unless set) is stopped, and that is a FAIL. The first scan also downloads Trivy's vulnerability database (150 MB, kept in `sentinel-cache`). Use one volume per user: only the user who made the database can update it.
 * **Docker Desktop on Windows** shows every mounted file as executable, so `input_hash` differs from the one CI computes for the same code. Use `verify --target` in the same setup as the scan.
 
+### What an image says about itself
+Beside its signature, each image carries a signed statement: the commit it was built from, what the gate said about that commit, and the SHA-256 of the evidence bundle. The bundle is in the release `evidence-<commit>-<run>`, whose notes give the same SHA-256. The tiny web app in `demo/`, published as `ghcr.io/nathangarrihy/sentinel-pipeline/demo`, has a statement too. It is only there so that there is something to deploy.
+
+```bash
+cosign verify-attestation "$SENTINEL" \
+  --type https://github.com/NathanGarrihy/Sentinel-Pipeline/release-statement/v1 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/NathanGarrihy/Sentinel-Pipeline/.github/workflows/evidence.yml@refs/heads/main \
+  | jq '.payload | @base64d | fromjson | .predicate'
+```
+
+For an image of your own, let Sentinel write the statement after the scan, and sign it with the same `--type`:
+
+```bash
+sentinel statement evidence.zip --commit "$(git rev-parse HEAD)" > statement.json
+cosign attest --type https://github.com/NathanGarrihy/Sentinel-Pipeline/release-statement/v1 \
+  --predicate statement.json <image>@sha256:<digest>
+```
+
+The statement is about the source code, so it does not say that the image has no flaws. That the image was built from this commit is the word of whoever signed it; for the images here, that is the workflow.
+
 ## Policy
 Everything is in `sentinel.yaml`; a misspelt key is an error.
 

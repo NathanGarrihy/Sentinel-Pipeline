@@ -6,6 +6,7 @@ import typer
 from sentinel.cli.common import fail
 from sentinel.cli.report import report
 from sentinel.cli.scan import scan
+from sentinel.cli.statement import statement
 from sentinel.cli.verify import verify
 from sentinel.cli.verify_env import verify_env
 from sentinel.core.policy import CONFIG_NAME
@@ -49,6 +50,7 @@ def _callback(
 app.command("scan")(scan)
 app.command("verify")(verify)
 app.command("report")(report)
+app.command("statement")(statement)
 app.command("verify-env")(verify_env)
 
 if __name__ == "__main__":

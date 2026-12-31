@@ -70,6 +70,9 @@ Code that is being judged must not influence how it is judged. In CI, Sentinel, 
 | `core/vex.py` | Does an OpenVEX statement excuse this finding? |
 | `core/bundler.py` | Manifest, signature, zip |
 | `core/verifier.py` | Checks a bundle and judges it again |
+| `core/statement.py` | Bundle → the statement that is signed about an image built from that code |
 | `core/report.py` | Bundle → Markdown for people. Text from the bundle only ever goes into `_code()` |
 
 `tests/redteam/` attacks the real CLI with fake scanners. Fix the code, not those tests.
+
+`demo/` is a tiny web app, so that there is something to deploy. It has no dependencies, because the gate judges it together with Sentinel.

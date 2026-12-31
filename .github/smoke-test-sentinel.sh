@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Does this image judge? Good code must pass, bad code must not, and every scanner must have run.
 #
-#   .github/smoke-test-image.sh IMAGE
+#   .github/smoke-test-sentinel.sh IMAGE
 set -euo pipefail
 image=$1
 
