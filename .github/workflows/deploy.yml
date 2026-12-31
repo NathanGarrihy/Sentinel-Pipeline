@@ -1,0 +1,173 @@
+name: Deploy the Demo
+
+# Lets an image out only if `sentinel admit` says so: it must be signed by evidence.yml on main,
+# and come with the evidence that belongs to it, which must be recent and not say FAIL.
+#
+# "Out" means: it runs for a moment on the runner, because the demo is hosted nowhere. What counts
+# is that nothing starts the image before it is admitted, and that the admitted digest is started,
+# not a tag.
+#
+# This is a file of its own, because the file is part of a signer's identity. So nothing that is
+# signed from here counts as signed by evidence.yml.
+
+on:
+  workflow_call:  # by evidence.yml, after each merge to main
+    inputs:
+      digest:
+        description: Which demo image, as sha256:...
+        required: true
+        type: string
+  workflow_dispatch:  # by hand, for example to go back to an earlier image
+    inputs:
+      digest:
+        description: Which demo image, as sha256:...
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  # Who must have signed
+  IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/evidence.yml@refs/heads/main
+  ISSUER: https://token.actions.githubusercontent.com
+
+jobs:
+  # Only finds the right file. Whether it is genuine is for the next job to say. The token here can
+  # log in to AWS, so this job runs nothing from the repository.
+  evidence:
+    name: Fetch the evidence
+    # By hand, another branch could be chosen, and would bring its own Sentinel and policy.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read  # for the releases
+      packages: read  # for the statement on the image
+      id-token: write  # to log in to AWS, if the evidence store has been set up
+    outputs:
+      image: ${{ steps.image.outputs.name }}
+
+    steps:
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        with:
+          cosign-release: "v3.1.7"
+
+      # The signed statement on the image names its evidence
+      - name: Ask the image for its evidence
+        id: image
+        env:
+          DIGEST: ${{ inputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/demo@$DIGEST"
+          echo "name=$image" >> "$GITHUB_OUTPUT"
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          cosign verify-attestation "$image" \
+            --type https://github.com/NathanGarrihy/Sentinel-Pipeline/release-statement/v1 \
+            --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" > statements
+          jq --raw-output --slurp 'last.payload | @base64d | fromjson | .predicate
+            | "commit=\(.commit)", "sha256=\(.evidence_sha256)"' statements >> "$GITHUB_OUTPUT"
+
+      - name: Log in to AWS
+        if: vars.EVIDENCE_BUCKET != ''
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739  # v6.3.3
+        with:
+          aws-region: ${{ vars.EVIDENCE_REGION }}
+          role-to-assume: ${{ vars.EVIDENCE_READER_ROLE }}
+
+      # infra/test runs this step too
+      - name: Fetch it from the evidence store
+        if: vars.EVIDENCE_BUCKET != ''
+        env:
+          BUCKET: ${{ vars.EVIDENCE_BUCKET }}
+          SHA256: ${{ steps.image.outputs.sha256 }}
+        run: |
+          aws s3api get-object --bucket "$BUCKET" --key "evidence/$SHA256.zip" evidence.zip
+
+      - name: Fetch it from the releases
+        if: vars.EVIDENCE_BUCKET == ''
+        env:
+          COMMIT: ${{ steps.image.outputs.commit }}
+          SHA256: ${{ steps.image.outputs.sha256 }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tags="repos/$GH_REPO/git/matching-refs/tags/evidence-${COMMIT:0:12}-"
+          for tag in $(gh api "$tags" --jq '.[].ref | ltrimstr("refs/tags/")'); do
+            gh release download "$tag" --pattern evidence.zip --clobber
+            if echo "$SHA256  evidence.zip" | sha256sum --check; then exit 0; fi
+          done
+          echo "::error::No release has the evidence with the SHA-256 $SHA256."
+          exit 1
+
+      - name: Hand over to the next job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: evidence-of-the-demo
+          path: evidence.zip
+          retention-days: 1
+          if-no-files-found: error
+
+  # Has no token that can sign, publish or log in anywhere, because it starts the image.
+  deploy:
+    name: Admit and start
+    needs: evidence
+    runs-on: ubuntu-latest
+    environment: demo  # its settings on GitHub can ask somebody to approve each deployment
+    permissions:
+      contents: read
+      packages: read
+    env:
+      IMAGE: ${{ needs.evidence.outputs.image }}
+
+    steps:
+      - name: Checkout main (Sentinel and the policy)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Sentinel
+        run: |
+          pip install --require-hashes -r requirements.txt -r .github/build-tools/requirements.txt
+          pip install --no-deps --no-build-isolation .
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        with:
+          cosign-release: "v3.1.7"
+
+      - name: Fetch the evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: evidence-of-the-demo
+
+      # A gate that lets everything in would look just like a good one. So it first has to refuse
+      # the image that the demo is built on: that one is genuine, but nobody here has judged it.
+      # Seven days, because the policy accepts no older vulnerability data.
+      - name: Admit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          admit() {
+            sentinel --policy-from . admit "$1" --evidence evidence.zip --max-age 7 \
+              --identity "$IDENTITY" --issuer "$ISSUER"
+          }
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+          stranger=$(sed -n 's/^FROM \(.*\):.*@/\1@/p' demo/Dockerfile)
+          docker manifest inspect "$stranger" > /dev/null  # or it might be refused for not being there
+          if admit "$stranger"; then
+            echo "::error::An image without evidence was let in."
+            exit 1
+          fi
+
+          admit "$IMAGE" > admitted
+          printf '%s\n' '```' "$(cat admitted)" '```' | tee --append "$GITHUB_STEP_SUMMARY"
+
+      - name: Deploy
+        run: bash .github/smoke-test-demo.sh "$IMAGE"

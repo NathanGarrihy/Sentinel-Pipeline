@@ -10,7 +10,8 @@ name: Signed Evidence
 #
 # If the gate let the code through, two more jobs build the Docker images, and publish and sign them.
 # They are in this file because only `needs` ties them to the verdict on the very same commit. Each
-# image also gets a signed statement that names the evidence bundle about that commit.
+# image also gets a signed statement that names the evidence bundle about that commit. Last,
+# deploy.yml has to admit and start the demo.
 
 on:
   push:
@@ -52,8 +53,7 @@ jobs:
         run: sentinel scan . --output "$RUNNER_TEMP/evidence.zip"
 
       # Exits non-zero unless the bundle is intact, about this code, signed by this workflow on
-      # main, no more than a day old, and the gate let the release through. A deploy job should
-      # run the same command on the code it is about to deploy.
+      # main, no more than a day old, and the gate let the release through.
       - name: Verify the bundle
         id: verify
         continue-on-error: true
@@ -214,6 +214,8 @@ jobs:
       contents: read
       packages: write  # to push the image
       id-token: write  # for cosign keyless signing
+    outputs:
+      demo: ${{ steps.publish.outputs.demo }}  # set by one of the two
 
     steps:
       - name: Install cosign
@@ -231,6 +233,7 @@ jobs:
       # an image without a good signature and statement, and not at all if a newer commit is on
       # main, as when somebody runs an old workflow again.
       - name: Push, sign, check
+        id: publish
         shell: bash  # with pipefail
         env:
           GH_TOKEN: ${{ github.token }}
@@ -263,3 +266,17 @@ jobs:
             docker push "$image:latest"
           fi
           echo "Published and signed: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "$NAME=${digest#*@}" >> "$GITHUB_OUTPUT"
+
+  # Waits until the evidence is kept. "store" may be skipped, but nothing may have failed.
+  deploy:
+    name: Deploy the demo
+    needs: [publish-image, archive, store]
+    if: ${{ !cancelled() && !failure() }}
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    with:
+      digest: ${{ needs.publish-image.outputs.demo }}

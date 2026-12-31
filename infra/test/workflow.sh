@@ -1,6 +1,6 @@
 #!/bin/bash
-# Runs the step that stores a bundle, word for word as it is in evidence.yml, with the rights of
-# the role that it gets.
+# Runs the steps that store a bundle and fetch it again, word for word as they are in the
+# workflows, each with the rights of the role that it gets.
 set -euo pipefail
 cd "$(mktemp -d)"
 
@@ -18,6 +18,7 @@ take() {
 step() {
   tr -d '\r' < "/workflows/$1" | sed -n "/- name: $2\$/,/^\$/p" | sed '1,/ run: |$/d' > step.sh
   [ -s step.sh ] || { echo "$1 has no step \"$2\"" >&2; exit 1; }
+  bash -e step.sh
 }
 
 take WRITER_ROLE
@@ -29,16 +30,34 @@ curl --fail --silent --show-error --output /dev/null --header "Content-Type: tex
 export BUCKET
 BUCKET=$(store BUCKET)
 echo "a bundle" > evidence.zip
-step evidence.yml "Store the bundle"
 source WRITER_ROLE
-bash -e step.sh
-if bash -e step.sh; then
+step evidence.yml "Store the bundle"
+if (step evidence.yml "Store the bundle"); then
   echo "A second bundle took the place of the first" >&2
   exit 1
 fi
 
+# An image whose statement names this bundle, as cosign would print it. Another one came before.
+mkdir bin
+echo '#!/bin/sh' > bin/docker
+cat > bin/cosign << 'END'
+#!/bin/sh
+for sha256 in 0000 $(sha256sum evidence.zip); do
+  jq --null-input --compact-output --arg sha256 "$sha256" \
+    '{payload: ({predicate: {commit: "c0ffee", evidence_sha256: $sha256}} | tojson | @base64)}'
+done | head -2
+END
+chmod +x bin/*
+export GITHUB_OUTPUT=output GITHUB_REPOSITORY=Octo-Org/Octo-Repo GITHUB_ACTOR=x GH_TOKEN=x
+export DIGEST=sha256:abc IDENTITY=x ISSUER=x
+PATH="$PWD/bin:$PATH" step deploy.yml "Ask the image for its evidence"
+grep --quiet --line-regexp "name=ghcr.io/octo-org/octo-repo/demo@sha256:abc" output
+grep --quiet --line-regexp "commit=c0ffee" output
+
+SHA256=$(sed -n 's/^sha256=//p' output)
+export SHA256
+rm evidence.zip
 source READER_ROLE
-aws s3api get-object --bucket "$BUCKET" copy.zip \
-  --key "evidence/$(sha256sum evidence.zip | cut -d ' ' -f 1).zip"
-[ "$(cat copy.zip)" = "a bundle" ]
-echo "OK: the step stores a bundle under its own SHA-256, and only once"
+step deploy.yml "Fetch it from the evidence store"
+[ "$(cat evidence.zip)" = "a bundle" ]
+echo "OK: a bundle is stored under its own SHA-256, only once, and found through the statement"

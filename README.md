@@ -19,8 +19,10 @@ flowchart LR
     J --> R["Decision records<br/>PASS / WARNING_ACCEPTED / FAIL"]
     R --> B["evidence.zip<br/>records + raw reports + policy + manifest"]
     B -->|cosign| G["signed bundle"]
-    G --> V["sentinel verify<br/>hashes, judge() again, signature"]
-    V --> D["deploy"]
+    I["signed image<br/>its statement names the bundle"] --> A
+    G --> A["sentinel admit<br/>signatures, hashes, judge() again,<br/>do image and bundle belong together?"]
+    A -->|yes| D["deploy"]
+    A -->|no| N["nothing starts"]
 ```
 
 * **Decisions come from findings.** The exit code only says whether the scanner ran. A scanner that crashed, timed out or printed something unexpected is a FAIL.
@@ -28,6 +30,7 @@ flowchart LR
 * **Risks can be accepted, but not silently.** An entry in `sentinel.yaml` names one finding, one package or file, a reason, an approver and an expiry date. An [OpenVEX](https://openvex.dev) statement by a trusted author works too. Both give `WARNING_ACCEPTED`, and the record says who accepted what, and why.
 * **Each Policy Decision Record (PDR)** holds hashes of what was scanned, of the policy and of the raw report, the command that ran, the date of the vulnerability data, the findings that count, and the reason in one sentence.
 * **The bundle can be re-judged.** `sentinel verify` recomputes every hash, repeats every decision from the raw reports and the policy inside the bundle, and checks the signature.
+* **Nothing is deployed on trust.** `sentinel admit` lets a container image out only if evidence of its own says that the gate let its code through. In this repository, [`deploy.yml`](#may-this-image-be-deployed) asks it after each merge.
 
 ## Try it in two minutes
 Use the [Docker image](#with-docker), or install the tools. For the second you need Python 3.12+, and [semgrep](https://semgrep.dev), [trivy](https://trivy.dev) and [syft](https://github.com/anchore/syft) in your `PATH` (checkov is optional; the versions CI uses are in `.github/actions/install-scanners`).
@@ -170,6 +173,10 @@ sentinel --policy-from <folder with your policy> admit <image>@sha256:<digest> \
 * **With `--policy-from`, exactly this policy must have judged.** After a change of the policy, code has to be judged again before its image gets in. Without it, any policy will do that the signer used.
 * **It only helps if nobody can go around it.** Run it in the one place that has the right to deploy, and take Sentinel and the policy from a branch that only reviewed changes reach.
 
+`.github/workflows/deploy.yml` is an example. After each merge to `main`, or by hand for a digest that you enter, it asks the demo image which evidence it rests on, and fetches that. Then it makes sure that the gate can say no, with an image that nobody here has judged. Only then does it admit the demo and start it, by digest. The demo is hosted nowhere, so it just has to answer once on the runner.
+
+It admits images for seven days, because the policy accepts no older vulnerability data. To go back further, revert the change on `main`: then the older code is judged anew. Under **Settings → Environments → demo** on GitHub, allow only `main`, and add reviewers if somebody should approve each deployment.
+
 ## Policy
 Everything is in `sentinel.yaml`; a misspelt key is an error.
 
@@ -188,8 +195,9 @@ Everything is in `sentinel.yaml`; a misspelt key is an error.
 | :--- | :--- | :--- |
 | **Pull request** | Untrusted | Supplies the code to be judged, and nothing else. |
 | **Base branch** | Trusted | Supplies Sentinel, the policy, the rules and the scanner versions (`--policy-from`). |
-| **CI Runner** | Trusted for one job | Runs the scan. Only the job on `main` can sign. |
-| **Evidence bundle** | Checked, not trusted | `sentinel verify` before relying on it. |
+| **CI Runner** | Trusted for one job | Runs the scan. Only jobs on `main` can sign. |
+| **Evidence bundle, image** | Checked, not trusted | `sentinel verify` or `sentinel admit` before relying on them. |
+| **Deploy job** | Trusted to say no | Takes Sentinel and the policy from `main`. Starts only what was admitted, and has no token that can sign. |
 
 Scanners also take settings from environment variables. Those are not passed on (`TRIVY_SEVERITY` and the like; Sentinel prints which ones), because the record would not show them. Put them in the scanner's command. Variables that only say where to download from, or who is asking, still work.
 

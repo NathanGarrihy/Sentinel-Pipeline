@@ -16,7 +16,10 @@ SCANS = re.compile(r"\bsentinel\b.*\bscan\b")
 
 
 def load(path: Path) -> dict:
-    return YAML(typ="safe").load(path)
+    loaded = YAML(typ="safe").load(path)
+    for job in loaded.get("jobs", {}).values():
+        job.setdefault("steps", [])  # a job that calls another workflow has none
+    return loaded
 
 
 def on_pull_request(workflow: dict) -> bool:
@@ -135,6 +138,7 @@ def test_actions_are_pinned_to_a_commit() -> None:
         assert not uses or uses.startswith("./") or re.search(r"@[0-9a-f]{40}$", uses), (
             f"{name}: {uses}"
         )
+    assert all(job.get("uses", "./").startswith("./") for _, job, _ in jobs())
 
 
 def test_gate_step_fails_on_anything_but_success() -> None:
@@ -164,7 +168,7 @@ def publishers() -> list[tuple[str, dict, dict]]:
     found = [
         (name, job, workflow)
         for name, job, workflow in jobs()
-        if "packages" in (job.get("permissions", workflow.get("permissions")) or {})
+        if (job.get("permissions", workflow.get("permissions")) or {}).get("packages") == "write"
     ]
     assert found, "no job publishes an image"
     return found
@@ -277,11 +281,14 @@ def test_what_can_log_in_to_aws_runs_nothing_from_the_repository() -> None:
     assert found
     for name, job, workflow in found:
         assert not on_pull_request(workflow), name
-        assert job["permissions"] == {"id-token": "write"}, name
+        can_write = [what for what, access in job["permissions"].items() if access == "write"]
+        assert can_write == ["id-token"], name
         for step in job["steps"]:
             uses = step.get("uses", "")
             assert not uses.startswith("./") and "actions/checkout" not in uses, name
-            assert not re.search(r"\bsentinel [a-z]|\b(pip|python|docker)\b", runs(step)), name
+            assert not re.search(
+                r"\bsentinel [a-z]|\b(pip|python|docker (run|build|compose|exec))\b", runs(step)
+            ), name
 
 
 def test_a_blocked_release_goes_to_the_evidence_store_too() -> None:

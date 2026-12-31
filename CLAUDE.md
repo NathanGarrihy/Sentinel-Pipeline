@@ -58,7 +58,7 @@ Scanners and the policy (thresholds, accepted risks, VEX) are defined in sentine
 Pre-Flight Check: `scan` and `verify-env` check that the scanners in sentinel.yaml and the signing tool are in $PATH. `verify` needs only cosign, and only for signed bundles; `admit` always needs it.
 
 ### Rule E: Policy authority
-Code that is being judged must not influence how it is judged. In CI, Sentinel, `sentinel.yaml` and the rule files come from the base branch (`--policy-from`), and a job that runs pull request code never holds a signing token. A new scanner needs a check for settings files and ignore comments it would obey in the scanned code.
+Code that is being judged must not influence how it is judged. In CI, Sentinel, `sentinel.yaml` and the rule files come from the base branch (`--policy-from`), and a job that runs pull request code never holds a signing token. A job that starts an image starts only the digest that `sentinel admit` let in, and can neither sign nor log in anywhere. A new scanner needs a check for settings files and ignore comments it would obey in the scanned code.
 
 ## 4. Module map
 | Module | Job |
@@ -75,7 +75,7 @@ Code that is being judged must not influence how it is judged. In CI, Sentinel, 
 | `core/admission.py` | Does this bundle belong to this image? For `sentinel admit`, which must fail closed |
 | `core/report.py` | Bundle → Markdown for people. Text from the bundle only ever goes into `_code()` |
 
-`tests/redteam/` attacks the real CLI with fake scanners. Fix the code, not those tests.
+`tests/redteam/` attacks the real CLI with fake scanners, and runs the scripts of `deploy.yml`. Fix the code, not those tests.
 
 `infra/` is the evidence store, in Terraform. Each role has one permission and is bound to one workflow file on `main`. moto, the imitation of AWS that tests it, ignores conditions and trust policies, so `infra/test/check.py` must look at those itself.
 
