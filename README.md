@@ -57,6 +57,8 @@ Dependencies that no scanner read are a finding too, called `unscanned-dependenc
 
 `unscanned-source` means that the code scanner read nothing. Either no rule covers your language: add rules, or accept it with `package: .`. Or semgrep left the choice of files to git: put `--no-git-ignore` in its command.
 
+`utf-16-text` means that a file has text in UTF-16, which Windows PowerShell 5.1 writes with `>` and `>>`. Trivy finds no leaked key in it, and says nothing about it. Save the file as UTF-8, or accept the finding with the file's path as its `package`.
+
 `byte-order-mark` means that a Python file starts with an invisible mark (the bytes `EF BB BF`), which some Windows editors add. Semgrep can miss the first statement after it, and says nothing about it. Save the file as "UTF-8" without "BOM", or accept the finding with the file's path as its `package`.
 
 To see a signature checked without a CI identity, use a key pair:
@@ -169,12 +171,12 @@ The lock file must also have the packages that the project declares. If the reco
 * **An unsigned bundle proves nothing about its origin.** Pull request bundles are unsigned, because code from a branch must not run beside a signing token. Bundles from `main` are signed keyless; verify those with `--issuer https://token.actions.githubusercontent.com` and `--identity https://github.com/<owner>/<repo>/.github/workflows/evidence.yml@refs/heads/main`.
 * **PASS means the scanners found nothing over the threshold.** They miss things, and the rules in `.semgrep.yml` are a small Python set. Code that semgrep can't parse is noted in the record, not blocked.
 * **Unread dependencies are only noticed for the kinds of project in the [table above](#which-lock-files-count)**, only in a folder (not an image), and only if the policy runs an `sca` scanner. Development-only dependencies (`devDependencies`, `dependency-groups`, `require-dev`, extras called `dev`, `test`, `docs` and the like) are not checked, nor are Cargo's `build-dependencies`, which Trivy leaves out. Dependencies that a project file pulls in from yet another file (an MSBuild `Import`, a Gradle `apply from`) are only noticed if the project file itself names one too. That a lock file has every declared package is checked by name, not by version, and only for Python, npm, Cargo, Composer and .NET projects. A lock file that is out of date in another way is not detected, and `node_modules`, `.venv` and a `vendor` folder filled by Composer are not searched.
-* **A single file as the target is not looked into.** `byte-order-mark` and the findings for unread files only come up when a folder is scanned.
+* **A single file as the target is not looked into.** `byte-order-mark`, `utf-16-text` and the findings for unread files only come up when a folder is scanned.
 * **Bundles from an older format** need the Sentinel version that wrote them; `verify` says so.
 * **An accepted code finding covers its rule in the whole file.** A second `eval` in the same file is accepted too.
 * **`author` in a VEX file is only text.** What makes it count is that the file is in the policy folder, which only reviewed changes reach. The statement's product is not checked against yours, only the vulnerable package is.
 * **For an image given by tag, `input_hash` covers the name, not the content.** The record says so (`reference-only`). Scan by digest to pin the content.
-* **Trivy looks for secrets in most files, not all.** It leaves out `node_modules`, lock files, `go.mod`, `go.sum`, and pictures, PDFs and archives, by their extension. It also leaves out text in UTF-16, which it takes for a binary file (Windows PowerShell 5.1 writes that with `>`), and `.trivy-secrets.yml` at the top of the folder, which it takes for its own settings. `.trivy-secrets.yml` switches off the other exceptions that Trivy makes, such as `vendor`; use it in your own policy too. Semgrep's rules look at Python only.
+* **Trivy looks for secrets in most files, not all.** It leaves out `node_modules`, lock files, `go.mod`, `go.sum`, and pictures, PDFs and archives, by their extension. It also leaves out text with a control character in its first 300 bytes, which it takes for a binary file, and `.trivy-secrets.yml` at the top of the folder, which it takes for its own settings. `.trivy-secrets.yml` switches off the other exceptions that Trivy makes, such as `vendor`; use it in your own policy too. Semgrep's rules look at Python only.
 * **`#checkov:skip` comments** are listed in the record, not blocked.
 * **Rules fetched from a registry** (`--config p/python`) are not in the policy hash. Use rule files.
 

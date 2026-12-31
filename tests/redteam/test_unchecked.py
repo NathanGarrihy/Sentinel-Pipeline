@@ -155,3 +155,22 @@ def test_code_hidden_behind_a_byte_order_mark_blocks(gate: Gate) -> None:
     gate.configure("semgrep")
     (gate.project / "app.py").write_bytes(b"eval(x)\n")
     assert not gate.scan().blocked  # the fake scanner finds nothing, and now nothing is hidden
+
+
+def test_a_key_hidden_by_utf_16_blocks(gate: Gate) -> None:
+    """Seen with trivy 0.69.3 and 0.77.0, and files that PowerShell 5.1 wrote with ">" and ">>":
+    it takes them for binary files, or reads past the key, and reports nothing."""
+    gate.configure("trivy")
+    env = gate.project / ".env"
+    env.write_bytes(b"# settings\n" + "TOKEN=secret\r\n".encode("utf-16-le"))
+    outcome = gate.scan()
+    assert outcome.blocked and not outcome.crashed
+    assert "utf-16-text in .env" in outcome.output
+    verified = gate.run("verify", str(outcome.bundle), "--target", ".")
+    assert verified.returncode == 3  # sound, but unsigned
+    risk = {"id": "utf-16-text", "package": ".env", "reason": "r", "approver": "Jane"}
+    gate.configure("trivy", policy={"accepted_risks": [{**risk, "expires": "2999-01-01"}]})
+    assert not gate.scan().blocked
+    gate.configure("trivy")
+    env.write_text("TOKEN=\n", encoding="utf-8")
+    assert not gate.scan().blocked

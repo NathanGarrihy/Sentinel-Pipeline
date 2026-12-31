@@ -31,6 +31,7 @@ class Inventory(BaseModel):
         skipped: Folders that were not looked into.
         out_of_reach: Folders holding files that the dependency and secret scanner never opens.
         marked: Python files that start with a byte order mark, which can hide code from semgrep.
+        utf_16: Files with text in UTF-16, in which trivy finds no secrets.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -41,3 +42,4 @@ class Inventory(BaseModel):
     skipped: tuple[str, ...]
     out_of_reach: tuple[str, ...]
     marked: tuple[str, ...]
+    utf_16: tuple[str, ...]
