@@ -3,6 +3,8 @@
 The rules for what trivy leaves out were tried on the real trivy 0.69.3 and 0.77.0.
 """
 
+import codecs
+import itertools
 import time
 from pathlib import Path
 
@@ -286,6 +288,49 @@ def test_python_files_with_a_byte_order_mark_are_named(tmp_path: Path) -> None:
     (tmp_path / "empty.py").write_bytes(b"")
     marked = take_inventory(str(tmp_path)).marked
     assert marked == (".venv/e.py", "a.py", "b/c.PY", "d.pyi", "node_modules/f.py")
+
+
+@pytest.mark.parametrize(
+    ("content", "found"),
+    [
+        ("KEY=secret\r\n".encode("utf-16"), True),
+        (codecs.BOM_UTF16_BE + "KEY=secret".encode("utf-16-be"), True),
+        ("KEY=secret".encode("utf-32"), True),
+        ("KEY=secret".encode("utf-16-le"), True),
+        ("KEY=secret".encode("utf-16-be"), True),
+        ("KEY=gr\u00fcezi".encode("utf-16-le"), True),
+        (b"# caf\xc3\xa9\nA=1\n" + "KEY=secret\r\n".encode("utf-16-le"), True),  # echo >> .env
+        (b"# text\n" * 5_000 + "KEY=secret\r\n".encode("utf-16-le") + b"B=2\n", True),
+        (b"KEY=secret\n", False),
+        ("KEY=gr\u00fcezi".encode(), False),
+        (b"", False),
+        (b"a.txt\0b.txt\0", False),  # find -print0
+        (b"a.txt" + bytes(500) + b"content", False),  # tar
+        (b"MZ\x90\0\x03\0" + "KEY=secret".encode("utf-16-le"), False),  # a Windows program
+        (b"text " * 2_000 + b"\x01\x02" + "KEY=secret".encode("utf-16-le"), False),
+    ],
+    ids=itertools.count(),
+)
+def test_text_in_utf_16_is_named(tmp_path: Path, content: bytes, found: bool) -> None:
+    (tmp_path / "new.env").write_bytes(content)
+    assert take_inventory(str(tmp_path)).utf_16 == (("new.env",) if found else ())
+
+
+def test_text_in_utf_16_is_looked_for_where_trivy_looks_for_secrets(tmp_path: Path) -> None:
+    for name in ("a/b.txt", ".venv/c.py", "node_modules/d.js", ".git/e"):
+        (tmp_path / name).parent.mkdir()
+        (tmp_path / name).write_text("KEY=secret", encoding="utf-16")
+    assert take_inventory(str(tmp_path)).utf_16 == (".venv/c.py", "a/b.txt")
+
+
+@pytest.mark.parametrize(
+    "unit", [b"a\0", b"a\0" * 7 + b"\0", b"\0a" * 7 + b"\0\0", b"\0", b"ab\0"], ids=range(5)
+)
+def test_a_large_file_does_not_stall_the_search_for_utf_16(tmp_path: Path, unit: bytes) -> None:
+    (tmp_path / "a.bin").write_bytes((unit * (10_000_000 // len(unit) + 1))[:10_000_000])
+    start = time.perf_counter()
+    take_inventory(str(tmp_path))
+    assert time.perf_counter() - start < 5
 
 
 def test_an_image_or_a_file_is_not_looked_into(tmp_path: Path) -> None:

@@ -10,7 +10,11 @@ TARGET_HASH = ("directory-tree-sha256", "ab" * 32)
 
 
 def make_inventory(
-    *unpinned: str, pinned: tuple[str, ...] = (), marked: tuple[str, ...] = (), **sources: int
+    *unpinned: str,
+    pinned: tuple[str, ...] = (),
+    marked: tuple[str, ...] = (),
+    utf_16: tuple[str, ...] = (),
+    **sources: int,
 ) -> Inventory:
     """`make_inventory("a/requirements.txt", pinned=("go.mod",), py=3)`"""
     files = [(p, False) for p in unpinned] + [(p, True) for p in pinned]
@@ -21,6 +25,7 @@ def make_inventory(
         skipped=(),
         out_of_reach=(),
         marked=marked,
+        utf_16=utf_16,
     )
 
 

@@ -5,9 +5,9 @@ This module is the policy enforcement heart of Sentinel. For each scanner, `judg
   2. Drops findings below the policy's threshold (they are still counted).
   3. Sets aside findings that a named person or a trusted VEX statement has accepted.
   4. Adds a finding for each file whose declared dependencies no scanner read, for each folder
-     that the scanner never enters, for each Python file with a byte order mark, and one if a
-     code scanner read no file at all. Notes what else was left out. A person can accept such
-     a finding like any other.
+     that the scanner never enters, for each Python file with a byte order mark, for each
+     file with text in UTF-16, and one if a code scanner read no file at all. Notes what else
+     was left out. A person can accept such a finding like any other.
   5. Adds a finding if the vulnerability data was older than the policy allows.
   6. Decides: broken scan or anything left → FAIL, only accepted ones → WARNING_ACCEPTED,
      nothing over the threshold → PASS.
@@ -51,6 +51,7 @@ UNSCANNED = "unscanned-dependencies"
 UNSCANNED_FOLDER = "unscanned-folder"
 UNSCANNED_SOURCE = "unscanned-source"
 BYTE_ORDER_MARK = "byte-order-mark"
+UTF_16_TEXT = "utf-16-text"
 STALE_DATABASE = "stale-vulnerability-data"
 
 
@@ -214,8 +215,14 @@ def _gaps(
             f"folders that the scanner never enters: {', '.join(inventory.out_of_reach)}. "
             "Rename them"
         )
+    if inventory.utf_16:
+        notes.append(
+            "text in UTF-16, in which the scanner finds no secrets: "
+            f"{_listing(inventory.utf_16, 10)}. Save it as UTF-8"
+        )
     gaps = [(UNSCANNED, path) for path in unread]
     gaps += [(UNSCANNED_FOLDER, folder) for folder in inventory.out_of_reach]
+    gaps += [(UTF_16_TEXT, path) for path in inventory.utf_16]
     return _unrated(gaps), notes
 
 

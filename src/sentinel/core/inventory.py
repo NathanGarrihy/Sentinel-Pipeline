@@ -22,7 +22,7 @@ import os
 import re
 import tomllib
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -57,6 +57,7 @@ def take_inventory(target: str) -> Inventory:
             skipped=(),
             out_of_reach=(),
             marked=(),
+            utf_16=(),
         )
     declared: list[DependencyFile] = []
     sources: Counter[str] = Counter()
@@ -102,6 +103,7 @@ def take_inventory(target: str) -> Inventory:
         skipped=tuple(sorted(skipped)),
         out_of_reach=tuple(sorted(out_of_reach)),
         marked=_marked_python(root),
+        utf_16=_utf_16_text(root),
     )
 
 
@@ -114,21 +116,69 @@ def _marked_python(root: Path) -> tuple[str, ...]:
     would mean to know how semgrep reads Python. Folders of installed packages are looked into,
     because semgrep reads those as well.
     """
-    marked = []
+    return tuple(sorted(
+        _relative(path, root)
+        for path in _files(root)
+        if path.suffix.lower() in _PYTHON_SUFFIXES
+        and _start_of(path, len(codecs.BOM_UTF8)) == codecs.BOM_UTF8
+    ))
+
+
+# Not more than this is read of a file, to look for text in UTF-16
+_READ_LIMIT = 10_000_000
+# How a file in UTF-16 or UTF-32 starts, if it has a byte order mark
+_WIDE_MARKS = (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE, codecs.BOM_UTF32_BE)
+# Characters of western languages in UTF-16, 8 or more in a row
+_WIDE_TEXT = re.compile(
+    rb"(?:[\t\r\n\x20-\x7e\xa0-\xff]\0){8,}+|(?:\0[\t\r\n\x20-\x7e\xa0-\xff]){8,}+"
+)
+# What text doesn't have, but nearly every program, archive or database does
+_CONTROL = re.compile(rb"[\0-\x06\x0b\x0e-\x1a\x1c-\x1f\x7f]")
+_CONTROL_BUT_NULL = re.compile(rb"[\x01-\x06\x0b\x0e-\x1a\x1c-\x1f\x7f]")
+
+
+def _utf_16_text(root: Path) -> tuple[str, ...]:
+    """Files with text in UTF-16, which Windows PowerShell 5.1 writes with ">".
+
+    Trivy takes them for binary files. Seen with 0.69.3 and 0.77.0: a key in one is not reported.
+    Nor is it if the file starts as normal text, and only what ">>" added to it is UTF-16.
+    `node_modules` is left out, because trivy looks for no secrets there anyway.
+    """
+    return tuple(sorted(
+        _relative(path, root)
+        for path in _files(root)
+        if "node_modules" not in path.relative_to(root).parts[:-1] and _has_utf_16(path)
+    ))
+
+
+def _has_utf_16(path: Path) -> bool:
+    start = _start_of(path, 8192)
+    if start.startswith(_WIDE_MARKS):
+        return True
+    if _CONTROL_BUT_NULL.search(start):
+        return False  # a binary file; many have some text in UTF-16
+    data = _start_of(path, _READ_LIMIT)
+    if b"\0" not in data:
+        return False
+    rest, found = _WIDE_TEXT.subn(b"", data)
+    return found > 0 and not _CONTROL.search(rest)
+
+
+def _files(root: Path) -> Iterator[Path]:
+    """Every file that `tree_digest` reads."""
     for folder, subfolders, names in os.walk(root, onerror=_raise):
         here = Path(folder)
         if here == root and ".git" in subfolders:
             subfolders.remove(".git")
         for name in names:
             path = here / name
-            if path.suffix.lower() not in _PYTHON_SUFFIXES:
-                continue
-            if path.is_symlink() or not path.is_file():
-                continue  # reading a pipe could hang
-            with path.open("rb") as stream:
-                if stream.read(len(codecs.BOM_UTF8)) == codecs.BOM_UTF8:
-                    marked.append(_relative(path, root))
-    return tuple(sorted(marked))
+            if path.is_file() and not path.is_symlink():  # reading a pipe could hang
+                yield path
+
+
+def _start_of(path: Path, size: int) -> bytes:
+    with path.open("rb") as stream:
+        return stream.read(size)
 
 
 def _raise(error: OSError) -> None:

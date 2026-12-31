@@ -214,6 +214,16 @@ accepted_risks:
         sbom = make_scan_result("syft", '{"artifacts": []}')
         assert judge(sbom, policy, inventory, TODAY).decision == Decision.PASS
 
+    def test_text_in_utf_16_blocks_the_secret_scanner_only(self) -> None:
+        inventory = make_inventory(utf_16=("new.env",))
+        policy = make_policy("fail_on: {sca: critical}", scanners=("trivy", "semgrep"))
+        trivy = make_scan_result("trivy", '{"SchemaVersion": 2, "Results": []}')
+        judgement = judge(trivy, policy, inventory, TODAY)
+        assert judgement.decision == Decision.FAIL
+        assert "utf-16-text in new.env" in judgement.reason
+        assert any("Save it as UTF-8" in note for note in judgement.notes)
+        assert judge(make_scan_result(), policy, inventory, TODAY).decision == Decision.PASS
+
     def test_a_byte_order_mark_does_not_replace_the_other_gap(self) -> None:
         result = make_scan_result("semgrep", '{"results": [], "paths": {"scanned": []}}')
         inventory = make_inventory(marked=("a.py",), py=1)
