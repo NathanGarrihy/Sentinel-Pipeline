@@ -87,17 +87,29 @@ sentinel verify evidence.zip --issuer https://token.actions.githubusercontent.co
 Switch on **Settings → Releases → Enable release immutability** first: it only covers releases made afterwards. Then nobody can change the file or move the tag. An administrator can still delete a whole release, so if you must prove that nothing is missing, also copy the bundles to storage that refuses deletion (such as S3 Object Lock). In a public repository the evidence is public too.
 
 ### With Docker
-The image holds Sentinel, the four scanners and cosign, in the versions CI uses. It is not published; build it yourself (linux/amd64):
+The image holds Sentinel, the four scanners and cosign, in the versions CI uses (linux/amd64). Each merge to `main` that the gate lets through publishes it, signed by the same workflow as the evidence. Check the signature once, then use the image by its digest, so that it stays the one you checked:
 
 ```bash
-docker build -t sentinel .
+IMAGE=ghcr.io/nathangarrihy/sentinel-pipeline
+DIGEST=$(cosign verify "$IMAGE:latest" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/NathanGarrihy/Sentinel-Pipeline/.github/workflows/evidence.yml@refs/heads/main \
+  | jq -r '.[0].critical.image."docker-manifest-digest"')
+SENTINEL="$IMAGE@$DIGEST"
 
+# Or build it yourself
+docker build -t sentinel . && SENTINEL=sentinel
+```
+
+```bash
 mkdir -p out
 docker run --rm --user "$(id -u):$(id -g)" \
   -v sentinel-cache:/cache -v /tmp/demo:/code:ro -v "$PWD/out:/out" \
-  sentinel scan /code -o /out/evidence.zip --skip-signing
+  "$SENTINEL" scan /code -o /out/evidence.zip --skip-signing
 ```
 
+* **The signature says where the image comes from, not that it has no flaws.** See [what it does not prove](#what-it-does-not-prove).
+* **It is only rebuilt when something is merged**, and what it is made of is pinned, so it doesn't get security fixes by itself.
 * **The policy is this repository's**, unless you mount your own folder with `-v /path/to/policy:/policy:ro`. A policy inside `/code` is never used.
 * **Scan a clean checkout**, without `.venv` or `node_modules`. A scanner that takes longer than its `timeout_seconds` (5 minutes unless set) is stopped, and that is a FAIL. The first scan also downloads Trivy's vulnerability database (150 MB, kept in `sentinel-cache`). Use one volume per user: only the user who made the database can update it.
 * **Docker Desktop on Windows** shows every mounted file as executable, so `input_hash` differs from the one CI computes for the same code. Use `verify --target` in the same setup as the scan.
@@ -153,6 +165,7 @@ The lock file must also have the packages that the project declares. If the reco
 * **A pull request can edit the workflow file itself.** Nothing inside the repository can stop that. `.github/CODEOWNERS` names who must review, but it only blocks a merge if a ruleset on `main` requires a pull request and review from code owners. Anyone who can bypass that ruleset can bypass the gate. An organisation can also run the workflow from an organisation ruleset.
 * **A signature says who made the bundle, not that the scan was good.** If the runner or a scanner is compromised, the evidence is too. `verify` can't recompute the exit codes, the time, or (without `--target`) the hash of what was scanned.
 * **The gate doesn't judge its own tools.** Semgrep, checkov and what they need are locked by checksum in `.github/actions/install-scanners`, so nobody can slip in another version, but Trivy doesn't read those lists. On 2026-12-30 it knew of a critical flaw in orjson, which checkov 3.2.513 brings along, and a high one in mcp, which semgrep 1.190.0 does. No release of orjson fixes it, and semgrep demands that version of mcp. These scans should not reach either flaw: orjson's is in writing JSON, and checkov's AWS checks only use it to read; mcp's is in the login of an MCP client, which a scan doesn't start.
+* **The Docker image has known flaws.** On 2026-12-31 Trivy listed 5 critical and 286 high ones in it. Four critical and 229 high ones are in the libraries that the programs trivy 0.69.3, syft 1.42.3 and cosign 2.4.1 are built with, and most of those have a fix in a newer library. 54 high ones are in Debian's packages, without a fix. The rest are those of orjson and mcp above. Nobody has checked which of them a scan can reach. The gate doesn't look at the image.
 * **An unsigned bundle proves nothing about its origin.** Pull request bundles are unsigned, because code from a branch must not run beside a signing token. Bundles from `main` are signed keyless; verify those with `--issuer https://token.actions.githubusercontent.com` and `--identity https://github.com/<owner>/<repo>/.github/workflows/evidence.yml@refs/heads/main`.
 * **PASS means the scanners found nothing over the threshold.** They miss things, and the rules in `.semgrep.yml` are a small Python set. Code that semgrep can't parse is noted in the record, not blocked.
 * **Unread dependencies are only noticed for the kinds of project in the [table above](#which-lock-files-count)**, only in a folder (not an image), and only if the policy runs an `sca` scanner. Development-only dependencies (`devDependencies`, `dependency-groups`, `require-dev`, extras called `dev`, `test`, `docs` and the like) are not checked, nor are Cargo's `build-dependencies`, which Trivy leaves out. Dependencies that a project file pulls in from yet another file (an MSBuild `Import`, a Gradle `apply from`) are only noticed if the project file itself names one too. That a lock file has every declared package is checked by name, not by version, and only for Python, npm, Cargo, Composer and .NET projects. A lock file that is out of date in another way is not detected, and `node_modules`, `.venv` and a `vendor` folder filled by Composer are not searched.
