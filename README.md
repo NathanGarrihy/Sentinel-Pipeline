@@ -61,7 +61,7 @@ Dependencies that no scanner read are a finding too, called `unscanned-dependenc
 
 `byte-order-mark` means that a Python file starts with an invisible mark (the bytes `EF BB BF`), which some Windows editors add. Semgrep can miss the first statement after it, and says nothing about it. Save the file as "UTF-8" without "BOM", or accept the finding with the file's path as its `package`.
 
-To see a signature checked without a CI identity, use a key pair (this needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3):
+To see a signature checked without a CI identity, use a key pair (this needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3.1.6 or newer):
 
 ```bash
 cosign generate-key-pair
@@ -71,6 +71,8 @@ sentinel verify evidence.zip --key cosign.pub --target /tmp/demo
 
 `verify` exits 0 only if the bundle is intact, signed by the signer you named, and its gate let the release through. Otherwise: 1 not intact or wrong signature, 3 unsigned or no signer named, 4 genuine but the gate said FAIL, 5 genuine but too old.
 
+Keep cosign up to date wherever you verify: `verify` asks the one in your `PATH`. Up to 3.1.2 and 2.6.4 it had [a flaw](https://github.com/sigstore/cosign/security/advisories/GHSA-fx35-mq7g-6g98) that let a forger bring the key to check a forged signature with. Sentinel refuses the old signature format that this needs, but 3.1.6 closed more holes.
+
 Before a deploy, also use `--target`, or a genuine bundle about other code would do, and `--max-age DAYS`, or an old one would. `--max-age` also refuses a bundle that rests on an accepted risk that has expired since. An auditor who looks at an old bundle leaves it out; expired acceptances are then only pointed out.
 
 Write the bundle outside the scanned folder (`-o`) if you want to use `--target` afterwards, or the bundle itself changes the folder's hash.
@@ -78,7 +80,7 @@ Write the bundle outside the scanned folder (`-o`) if you want to use `--target`
 For people, `sentinel report evidence.zip -o report.md` writes the same as a readable report: the verdict, each decision with its reason, what blocked, and who accepted what until when. It doesn't check the signature. The workflows show it on the summary page of each run.
 
 ### Where the evidence is kept
-Each merge to `main` leaves a release named `evidence-<commit>-<run>` with the signed `evidence.zip`, also if the gate said FAIL. Workflow artifacts would be gone after 90 days; releases stay until somebody deletes them. To check an old one, install Sentinel from the commit its tag points to, which is the version that wrote it. Cosign 3 checks all of them; cosign 2 only checks those from before the change to cosign 3.
+Each merge to `main` leaves a release named `evidence-<commit>-<run>` with the signed `evidence.zip`, also if the gate said FAIL. Workflow artifacts would be gone after 90 days; releases stay until somebody deletes them. To check an old one, install Sentinel from the commit its tag points to, which is the version that wrote it. That version may not refuse the old signature format, so use cosign 3.1.6 or newer; it checks all of them.
 
 ```bash
 git checkout evidence-<commit>-<run> && pip install .

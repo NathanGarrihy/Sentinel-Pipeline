@@ -31,6 +31,7 @@ from sentinel.core.bundler import (
     MANIFEST,
     SIGNATURE,
     SIGNING_STATUS,
+    checked_signature,
     database_path,
     pdr_path,
     stderr_path,
@@ -331,11 +332,15 @@ def check_signature(
         if b'"signed"' in files.get(SIGNING_STATUS, b""):
             raise BundleError("the bundle says it was signed, but the signature is gone")
         return "unsigned"
+    try:
+        signature = checked_signature(files[SIGNATURE])
+    except ValueError as exc:
+        raise BundleError(str(exc)) from exc
     if not signer_options:
         return "not checked"
     with tempfile.TemporaryDirectory() as folder:
-        for name in (MANIFEST, SIGNATURE):
-            (Path(folder) / name).write_bytes(files[name])
+        for name, data in ((MANIFEST, files[MANIFEST]), (SIGNATURE, signature)):
+            (Path(folder) / name).write_bytes(data)
         result = executor.execute(
             ["cosign", "verify-blob", *signer_options]
             + ["--bundle", str(Path(folder) / SIGNATURE), str(Path(folder) / MANIFEST)]

@@ -24,7 +24,13 @@ from sentinel.core.verifier import (
     why_stale,
 )
 from sentinel.models.pdr import Decision
-from tests.helpers import NOTHING_DECLARED, TARGET_HASH, make_policy, make_scan_result
+from tests.helpers import (
+    NOTHING_DECLARED,
+    SIGNATURE,
+    TARGET_HASH,
+    make_policy,
+    make_scan_result,
+)
 
 RECORD = "pdr/pdr-semgrep.json"
 LISTED = [
@@ -78,7 +84,7 @@ def test_hash_check_covers_every_listed_file(files: dict[str, bytes], name: str)
 def test_a_long_signature_error_is_not_cut_inside_a_line(said: str, shown: str) -> None:
     executor = MagicMock()
     executor.execute.return_value = make_result(b"", said.encode(), 1)
-    files = {"manifest.json": b"{}", "signature.cosign-bundle.json": b"{}"}
+    files = {"manifest.json": b"{}", "signature.cosign-bundle.json": SIGNATURE.encode()}
     with pytest.raises(BundleError) as error:
         check_signature(files, executor, ["--key", "k"])
     assert str(error.value) == f"the signature does not hold: {shown}"

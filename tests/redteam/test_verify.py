@@ -26,8 +26,16 @@ args = sys.argv[1:]
 if args[:1] == ["version"]: sys.exit(0)
 blob = hashlib.sha256(pathlib.Path(args[-1]).read_bytes()).hexdigest()
 bundle = pathlib.Path(args[args.index("--bundle") + 1])
-if args[0] == "sign-blob": bundle.write_text(json.dumps(dict(signed=blob)))
-elif json.loads(bundle.read_text())["signed"] != blob: sys.exit("invalid signature")
+signed = dict(mediaType="v0.3", verificationMaterial=dict(), messageSignature=dict(signature=blob))
+if args[0] == "sign-blob":
+    bundle.write_text(json.dumps(signed))
+    sys.exit()
+found = json.loads(bundle.read_text())
+# Up to 2.6.4 and 3.1.2, the real one believes a key that comes with a signature in the old format
+# (GHSA-fx35-mq7g-6g98). Go doesn't mind the case of names, nor names that it doesn't know.
+old = dict((name.lower(), value) for name, value in found.items())
+if "cert" in old and old.get("base64signature") == blob: sys.exit(0)
+if found != signed: sys.exit("invalid signature")
 """
 
 Files = dict[str, bytes]
@@ -138,6 +146,48 @@ def test_removing_the_signature_never_gives_success(signed: Gate) -> None:
     code, output = verify(signed)
     assert code != 0
     assert "unsigned" in output.lower()
+
+
+def forge(gate: Gate, **more: object) -> None:
+    """Sign as somebody else, in cosign's old format, and bring the key to check it with."""
+    files = load(gate)
+    manifest = hashlib.sha256(files["manifest.json"]).hexdigest()
+    forged = {"base64Signature": manifest, "cert": "the forger's public key", **more}
+    files["signature.cosign-bundle.json"] = json.dumps(forged).encode()
+    save(gate, files)
+
+
+DISGUISES: dict[str, dict[str, object]] = {
+    "none": {},
+    "media-type": {"mediaType": "v0.3"},
+    "all-parts": {"mediaType": "v0.3", "verificationMaterial": {}, "messageSignature": {}},
+}
+
+
+@pytest.mark.parametrize("disguise", DISGUISES.values(), ids=DISGUISES)
+def test_a_forger_cannot_bring_the_key_to_check_the_signature_with(
+    signed: Gate, disguise: dict[str, object]
+) -> None:
+    """Seen with cosign 2.4.1 and 3.1.2: exit 0, though another key was named."""
+    forge(signed, **disguise)
+    code, output = verify(signed)
+    assert code == 1, output
+    assert "old format" in " ".join(output.split())
+
+
+def test_a_signature_that_could_not_be_verified_later_blocks_now(gate: Gate) -> None:
+    """Cosign 2 signs in the old format unless told otherwise."""
+    gate.script("cosign", f"""#!{sys.executable} -I
+import pathlib, sys
+if sys.argv[1] == "sign-blob":
+    file = pathlib.Path(sys.argv[sys.argv.index("--bundle") + 1])
+    file.write_text('{{"base64Signature": "MEUC", "cert": "LS0t"}}')
+""")
+    gate.configure("trivy")
+    outcome = gate.scan(sign=True)
+    assert outcome.exit_code == 1
+    assert "old format" in " ".join(outcome.output.split())
+    assert "signature.cosign-bundle.json" not in outcome.files()
 
 
 def test_verdict_must_follow_from_the_evidence(signed: Gate) -> None:

@@ -12,11 +12,17 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from sentinel.core.bundler import BundleResult, build_bundle
+from sentinel.core.bundler import BundleResult, build_bundle, checked_signature
 from sentinel.core.executor import make_result
 from sentinel.core.pdr_factory import build_all_pdrs
 from sentinel.models.execution import ExecutionResult
-from tests.helpers import NOTHING_DECLARED, TARGET_HASH, make_policy, make_scan_result
+from tests.helpers import (
+    NOTHING_DECLARED,
+    SIGNATURE,
+    TARGET_HASH,
+    make_policy,
+    make_scan_result,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -42,7 +48,7 @@ def _mock_cosign_executor(exit_code: int = 0, stderr: str = "") -> MagicMock:
             # Write the dummy signature file so the bundler can zip it
             try:
                 sig_path = Path(command[command.index("--bundle") + 1])
-                sig_path.write_text("MOCK_SIGNATURE", encoding="utf-8")
+                sig_path.write_text(SIGNATURE, encoding="utf-8")
             except (ValueError, IndexError):
                 pass
         return make_result(b"", stderr.encode(), exit_code)
@@ -158,6 +164,31 @@ class TestSigning:
         assert result.signing_status == "failed"
         assert "no signature" in (result.signing_error or "")
 
+    @pytest.mark.parametrize(
+        "written",
+        [
+            b"MEUCIQ==",
+            b"[]",
+            b"[" * 100_000,
+            b'{"base64Signature": "MEUC", "cert": "LS0t"}',
+            SIGNATURE.replace("{", '{"CERT": "LS0t", ', 1).encode(),
+            SIGNATURE.replace("messageSignature", "dsseEnvelope").encode(),
+            b'{"mediaType": "v0.3", "verificationMaterial": {}}',
+        ],
+        ids=["bare", "list", "deep", "old", "old-key-added", "statement", "part-missing"],
+    )
+    def test_only_the_format_of_cosign_3_counts(self, written: bytes) -> None:
+        with pytest.raises(ValueError, match="not in the format of cosign 3"):
+            checked_signature(written)
+
+    def test_cosign_reads_a_signature_as_sentinel_did(self) -> None:
+        """Two programs could each take another one of two parts with the same name."""
+        twice = SIGNATURE.replace("}}", '}, "messageSignature": {"signature": "é"}}')
+        assert checked_signature(twice.encode()) == (
+            b'{"mediaType": "v0.3", "verificationMaterial": {}, '
+            b'"messageSignature": {"signature": "\\u00e9"}}'
+        )
+
     def test_failure_returns_failed_status(self, tmp_path: Path) -> None:
         executor = _mock_cosign_executor(exit_code=1, stderr="OIDC token not available")
         result = _build(tmp_path / "evidence.zip", executor)
@@ -188,7 +219,7 @@ class TestSigning:
         def sign(command: list[str]) -> ExecutionResult:
             config = Path(command[command.index("--signing-config") + 1])
             configs.append(json.loads(config.read_text(encoding="utf-8")))
-            Path(command[command.index("--bundle") + 1]).write_text("signature", encoding="utf-8")
+            Path(command[command.index("--bundle") + 1]).write_text(SIGNATURE, encoding="utf-8")
             return make_result(b"", b"", 0)
 
         executor = MagicMock()

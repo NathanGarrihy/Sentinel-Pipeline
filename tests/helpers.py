@@ -8,6 +8,9 @@ from sentinel.models.scan_result import ScanResult
 
 TARGET_HASH = ("directory-tree-sha256", "ab" * 32)
 
+# What cosign 3 writes, as far as Sentinel looks at it
+SIGNATURE = '{"mediaType": "v0.3", "verificationMaterial": {}, "messageSignature": {}}'
+
 
 def make_inventory(
     *unpinned: str,

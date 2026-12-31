@@ -38,7 +38,7 @@ The `evidence.zip` must follow this structure:
 
 /
 ├── manifest.json                  # Root of Trust (hash of every file except the next two) and verdict
-├── signature.cosign-bundle.json   # Cosign bundle over manifest.json (if signed)
+├── signature.cosign-bundle.json   # Cosign 3 bundle over manifest.json (if signed); no other format
 ├── signing_status.json            # Information only; `verify` does not trust it
 ├── pdr/                           # Policy Decision Records
 │   └── pdr-semgrep.json

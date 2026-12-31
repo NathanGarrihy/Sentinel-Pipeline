@@ -23,7 +23,8 @@ Design decisions:
       so they cannot be in it; `sentinel verify` never takes signing_status.json's word.
     - signature.cosign-bundle.json is cosign's own bundle format: the signature and, when
       keyless, the Fulcio certificate and the Rekor log entry. A bare signature could not be
-      checked later: keyless keys are thrown away.
+      checked later: keyless keys are thrown away. Only the format of cosign 3 is written and
+      read, see `checked_signature`.
     - Signing is keyless (OIDC via cosign) unless a key is given. --skip-signing bypasses it.
     - Signing failure does NOT abort bundle creation — outcome is recorded in
       signing_status.json and the caller receives a non-"signed" BundleResult.
@@ -52,6 +53,8 @@ MANIFEST = "manifest.json"
 INVENTORY = "raw/inventory.json"
 SIGNATURE = "signature.cosign-bundle.json"
 SIGNING_STATUS = "signing_status.json"
+
+_SIGNATURE_PARTS = {"mediaType", "verificationMaterial", "messageSignature"}
 
 # Tells cosign to use none of the public services
 _OFFLINE = b'{"mediaType": "application/vnd.dev.sigstore.signingconfig.v0.2+json"}'
@@ -86,6 +89,31 @@ def stderr_path(scanner_name: str) -> str:
 
 def database_path(scanner_name: str) -> str:
     return f"raw/{scanner_name}-database.json"
+
+
+def checked_signature(data: bytes) -> bytes:
+    """The same signature, if it is in the format of cosign 3 and holds nothing else.
+
+    The format of cosign 2 can hold a public key. Up to versions 2.6.4 and 3.1.2, cosign checks
+    the signature with that key, whichever key or signer it was told to expect
+    (GHSA-fx35-mq7g-6g98), so anybody's signature would do. It finds the key even in a file that
+    looks like the new format, and under a name in any case. So exactly the parts of the new
+    format are allowed, and cosign gets them as they were read here.
+
+    Raises:
+        ValueError: If it is in another format.
+    """
+    try:
+        parts = json.loads(data)
+    except (ValueError, RecursionError):
+        parts = None
+    if not isinstance(parts, dict) or parts.keys() != _SIGNATURE_PARTS:
+        msg = (
+            "the signature is not in the format of cosign 3. In the old format, some versions of "
+            "cosign accept a forged one"
+        )
+        raise ValueError(msg)
+    return json.dumps(parts).encode()
 
 
 def build_bundle(
@@ -170,7 +198,10 @@ def _sign(
             return b"", result.stderr.strip() or f"{tool} exited {result.exit_code}"
         if not signature_file.is_file() or not signature_file.read_bytes():
             return b"", f"{tool} exited 0 but wrote no signature"
-        return signature_file.read_bytes(), None
+        try:
+            return checked_signature(signature_file.read_bytes()), None
+        except ValueError as exc:
+            return b"", str(exc)
 
 
 def _write_zip(files: dict[str, bytes], output_path: Path) -> None:

@@ -14,6 +14,7 @@ import pytest
 from typer.testing import CliRunner
 
 from sentinel.cli.main import app
+from tests.helpers import SIGNATURE
 
 CONFIG = """\
 sentinel:
@@ -39,7 +40,7 @@ import os, sys
 with open(os.environ["COSIGN_LOG"], "a") as log:
     log.write(" ".join(sys.argv[1:]) + "\\n")
 if sys.argv[1] == "sign-blob":
-    open(sys.argv[sys.argv.index("--bundle") + 1], "w").write("{}")
+    open(sys.argv[sys.argv.index("--bundle") + 1], "w").write(%r)
 """
 
 
@@ -48,8 +49,9 @@ def place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """trusted/ holds a policy with one rule; candidate/ holds the code and a lax policy."""
     for name in ("trusted", "candidate", "bin"):
         (tmp_path / name).mkdir()
-    for name, script in (("semgrep", FAKE_SEMGREP), ("cosign", FAKE_COSIGN)):
-        (tmp_path / "bin" / name).write_text(script % sys.executable)
+    semgrep, cosign = FAKE_SEMGREP % sys.executable, FAKE_COSIGN % (sys.executable, SIGNATURE)
+    for name, script in (("semgrep", semgrep), ("cosign", cosign)):
+        (tmp_path / "bin" / name).write_text(script)
         (tmp_path / "bin" / name).chmod(0o755)
     for name, rules in (("trusted", "no-eval"), ("candidate", "")):
         (tmp_path / name / "sentinel.yaml").write_text(CONFIG)
