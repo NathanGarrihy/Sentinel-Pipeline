@@ -26,8 +26,8 @@ runs:
     - name: Install trivy
       shell: bash
       env:
-        VERSION: "0.69.3"
-        SHA256: 1816b632dfe529869c740c0913e36bd1629cb7688bd5634f4a858c1d57c88b75
+        VERSION: "0.77.0"
+        SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
       run: |
         curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${VERSION}/trivy_${VERSION}_Linux-64bit.tar.gz" \
           -o "$RUNNER_TEMP/trivy.tar.gz"
@@ -37,8 +37,8 @@ runs:
     - name: Install syft
       shell: bash
       env:
-        VERSION: "1.42.3"
-        SHA256: 0d6be741479eddd2c8644a288990c04f3df0d609bbc1599a005532a9dff63509
+        VERSION: "1.58.0"
+        SHA256: 8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8
       run: |
         curl -fsSL "https://github.com/anchore/syft/releases/download/v${VERSION}/syft_${VERSION}_linux_amd64.tar.gz" \
           -o "$RUNNER_TEMP/syft.tar.gz"
@@ -46,6 +46,6 @@ runs:
         sudo tar -xzf "$RUNNER_TEMP/syft.tar.gz" -C /usr/local/bin syft
 
     - name: Install cosign
-      uses: sigstore/cosign-installer@dc72c7d5c4d10cd6bcb8cf6e3fd625a9e5e537da  # v3.7.0
+      uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
       with:
-        cosign-release: "v2.4.1"
+        cosign-release: "v3.1.7"

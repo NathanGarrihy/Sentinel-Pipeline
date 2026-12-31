@@ -53,6 +53,9 @@ INVENTORY = "raw/inventory.json"
 SIGNATURE = "signature.cosign-bundle.json"
 SIGNING_STATUS = "signing_status.json"
 
+# Tells cosign to use none of the public services
+_OFFLINE = b'{"mediaType": "application/vnd.dev.sigstore.signingconfig.v0.2+json"}'
+
 SigningStatus = Literal["signed", "failed", "skipped"]
 
 
@@ -153,8 +156,12 @@ def _sign(
         manifest_file = Path(folder) / MANIFEST
         signature_file = Path(folder) / SIGNATURE
         manifest_file.write_bytes(manifest)
-        # A key can be checked without the public Rekor log, so nothing is uploaded to it.
-        key_options = ["--key", str(key.resolve()), "--tlog-upload=false"] if key else []
+        key_options = []
+        if key:
+            # A key can be checked without the public Rekor log, so nothing is uploaded to it.
+            config_file = Path(folder) / "signing-config.json"
+            config_file.write_bytes(_OFFLINE)
+            key_options = ["--key", str(key.resolve()), "--signing-config", str(config_file)]
         result = executor.execute(
             [tool, "sign-blob", "--yes", *key_options]
             + ["--bundle", str(signature_file), str(manifest_file)]
