@@ -1,0 +1,78 @@
+# Builds the evidence store in moto, an imitation of AWS, and attacks it. Needs only Docker:
+#
+#   docker compose --file infra/test/compose.yml run --rm workflow
+#   docker compose --file infra/test/compose.yml logs terraform check
+#   docker compose --file infra/test/compose.yml down --volumes
+
+name: sentinel-evidence-store
+
+services:
+  aws:
+    image: &moto motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as r; r.urlopen('http://localhost:5000/moto-api/')"]
+      interval: 1s
+      retries: 60
+    networks:
+      default:
+        aliases: ["123456789012.aws"]  # some calls put the account in front of the host name
+
+  terraform:
+    image: hashicorp/terraform:1.17.3@sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f
+    depends_on:
+      aws: {condition: service_healthy}
+    entrypoint: [sh, -euc]
+    # Starts with an empty cloud. The second plan fails if there is still something to change.
+    command:
+      - |
+        wget -qO- --header "Content-Type: text/plain" --post-data inf http://aws:5000/moto-api/reset-auth
+        wget -qO- --post-data= http://aws:5000/moto-api/reset
+        cp /infra/*.tf /infra/.terraform.lock.hcl /infra/test/test_override.tf .
+        terraform fmt -check -diff /infra
+        terraform init -lockfile=readonly
+        terraform apply -auto-approve
+        terraform plan -detailed-exitcode
+        terraform output -json > /shared/store.json
+    working_dir: /work
+    environment:
+      AWS_ENDPOINT_URL: http://aws:5000
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      TF_INPUT: "0"
+      TF_CLI_ARGS: -no-color
+      TF_PLUGIN_CACHE_DIR: /plugins
+      TF_VAR_region: eu-central-2
+      TF_VAR_bucket: evidence
+      TF_VAR_retention_days: "1"
+      TF_VAR_repository: &repository octo-org/octo-repo
+      TF_VAR_repository_id: &repository_id "456789"
+      TF_VAR_repository_owner_id: &owner_id "123456"
+    volumes: ["..:/infra:ro", "shared:/shared", "plugins:/plugins"]
+    tmpfs: ["/work:exec"]
+
+  check:
+    image: *moto
+    depends_on:
+      terraform: {condition: service_completed_successfully}
+    entrypoint: [python, /test/check.py]
+    environment:
+      AWS_ENDPOINT_URL: http://aws:5000
+      AWS_DEFAULT_REGION: eu-central-2
+      REPOSITORY: *repository
+      REPOSITORY_ID: *repository_id
+      OWNER_ID: *owner_id
+    volumes: [".:/test:ro", "shared:/shared:ro"]
+
+  workflow:
+    image: amazon/aws-cli:2.44.11@sha256:6162148aefc9176c2c8612bd0f6380fbf2ca50b8fe8d0c787a3ff63be155e83a
+    depends_on:
+      check: {condition: service_completed_successfully}
+    entrypoint: [bash, /test/workflow.sh]
+    environment:
+      AWS_ENDPOINT_URL: http://aws:5000
+      AWS_REGION: eu-central-2
+    volumes: [".:/test:ro", "../../.github/workflows:/workflows:ro", "shared:/shared:ro"]
+
+volumes:
+  shared:
+  plugins:

@@ -13,8 +13,9 @@ It runs security scanners, judges their findings against a policy, and writes th
 - **Testing:** Pytest + Pytest-Mock
 - **Linter:** Ruff (enforce PEP8)
 - **Types:** mypy, strict, on `src/`
+- **Infrastructure:** Terraform, AWS (only the optional evidence store)
 
-Before finishing a change: `ruff check . && mypy && pytest`
+Before finishing a change: `ruff check . && mypy && pytest`. For a change in `infra/`, or to the workflow steps that use the store, also `docker compose --file infra/test/compose.yml run --rm workflow`, then `down --volumes`.
 
 ## 3. Architecture Rules (Non-Negotiable)
 
@@ -75,5 +76,7 @@ Code that is being judged must not influence how it is judged. In CI, Sentinel, 
 | `core/report.py` | Bundle → Markdown for people. Text from the bundle only ever goes into `_code()` |
 
 `tests/redteam/` attacks the real CLI with fake scanners. Fix the code, not those tests.
+
+`infra/` is the evidence store, in Terraform. Each role has one permission and is bound to one workflow file on `main`. moto, the imitation of AWS that tests it, ignores conditions and trust policies, so `infra/test/check.py` must look at those itself.
 
 `demo/` is a tiny web app, so that there is something to deploy. It has no dependencies, because the gate judges it together with Sentinel.

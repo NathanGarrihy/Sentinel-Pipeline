@@ -88,7 +88,23 @@ sentinel verify evidence.zip --issuer https://token.actions.githubusercontent.co
   --identity https://github.com/<owner>/<repo>/.github/workflows/evidence.yml@refs/heads/main
 ```
 
-Switch on **Settings → Releases → Enable release immutability** first: it only covers releases made afterwards. Then nobody can change the file or move the tag. An administrator can still delete a whole release, so if you must prove that nothing is missing, also copy the bundles to storage that refuses deletion (such as S3 Object Lock). In a public repository the evidence is public too.
+Switch on **Settings → Releases → Enable release immutability** first: it only covers releases made afterwards. Then nobody can change the file or move the tag. An administrator can still delete a whole release. If you must prove that nothing is missing, also keep the bundles where nobody can delete them, as below. In a public repository the evidence is public too.
+
+### Storage that refuses deletion
+`infra/` describes such a store in AWS, for [Terraform](https://developer.hashicorp.com/terraform/install) 1.17: an S3 bucket with Object Lock in compliance mode. Until its time is up, nobody can change or delete a bundle, short of closing the whole AWS account. No password is kept on GitHub. Instead, two workflows on `main` can each take one role: `evidence.yml` can only add bundles, and `deploy.yml` can only read them.
+
+```bash
+cd infra && terraform init
+terraform apply -var region=eu-central-2 -var bucket=<name> -var retention_days=1 \
+  -var repository=<owner>/<repo> -var repository_id=<number> -var repository_owner_id=<number>
+```
+
+`https://api.github.com/repos/<owner>/<repo>` shows both numbers, as `id` and as `id` under `owner`. Enter the four outputs on GitHub under **Settings → Secrets and variables → Actions → Variables**. From then on, each merge to `main` also stores its bundle there, as `evidence/<SHA-256>.zip`.
+
+* **Start with one day.** Nobody can lift this lock early. Raise `retention_days` when everything works; bundles that are already there keep their date.
+* **This has only been tried on an imitation of AWS**, [moto](https://github.com/getmoto/moto), which `infra/test` uses for each pull request. It doesn't look at all rules, so the test reads some of them in the policies. Try it in a real account before you rely on it.
+* **If the account already knows GitHub**, run `terraform import aws_iam_openid_connect_provider.github <its ARN>` before `apply`, with the same `-var` options. There can only be one.
+* **The lock keeps what is there. It doesn't tell you what never arrived**, so watch for failed runs.
 
 ### With Docker
 The image holds Sentinel, the four scanners and cosign, in the versions CI uses (linux/amd64). Each merge to `main` that the gate lets through publishes it, signed by the same workflow as the evidence. Check the signature once, then use the image by its digest, so that it stays the one you checked (with cosign 3; cosign 2 finds no signature):
@@ -217,9 +233,10 @@ The lock file must also have the packages that the project declares. If the reco
 ## 🚀 Technical Stack
 * **Orchestration:** GitHub Actions
 * **Application:** Python 3.12 CLI (Typer, Pydantic)
-* **Planned (not yet built):** FastAPI service, Terraform / LocalStack environment
+* **Evidence store (optional):** Terraform, AWS S3
+* **Planned (not yet built):** FastAPI service
 * **Security Tools:** Semgrep, Trivy, Syft, Checkov, Cosign
 
-Development: `pip install -e ".[dev]"`, then `ruff check . && mypy && pytest`. `tests/redteam/` tries to get a bad release past the real CLI.
+Development: `pip install -e ".[dev]"`, then `ruff check . && mypy && pytest`. `tests/redteam/` tries to get a bad release past the real CLI. `docker compose --file infra/test/compose.yml run --rm workflow` builds the evidence store in an imitation of AWS and attacks it.
 
 `requirements.txt` locks the versions CI installs, and is what Trivy checks. After changing the dependencies in `pyproject.toml`, or to take newer versions, refresh it with [uv](https://docs.astral.sh/uv/): `uv pip compile pyproject.toml --universal --python-version 3.12 --generate-hashes --upgrade -o requirements.txt`. The lists for the scanners and the build tools say at the top how to refresh them.

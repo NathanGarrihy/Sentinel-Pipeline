@@ -26,3 +26,17 @@ jobs:
       - run: ruff check .
       - run: mypy
       - run: pytest
+
+  # Builds the store that infra/ describes in an imitation of AWS, and attacks it. No credentials.
+  evidence-store:
+    name: Terraform
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_FILE: infra/test/compose.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker compose run --rm workflow
+      - run: docker compose logs --no-log-prefix terraform check
+        if: always()

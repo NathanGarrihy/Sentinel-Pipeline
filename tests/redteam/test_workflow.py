@@ -266,6 +266,35 @@ def test_every_signed_bundle_is_kept_even_if_the_gate_said_fail() -> None:
         assert all("!cancelled()" in str(job.get("if")) for job in keepers)
 
 
+def test_what_can_log_in_to_aws_runs_nothing_from_the_repository() -> None:
+    """It could sign as this workflow, or fill the evidence store with bundles that nobody can
+    delete."""
+    found = [
+        (name, job, workflow)
+        for name, job, workflow in jobs()
+        if any("aws-actions/" in s.get("uses", "") for s in job["steps"])
+    ]
+    assert found
+    for name, job, workflow in found:
+        assert not on_pull_request(workflow), name
+        assert job["permissions"] == {"id-token": "write"}, name
+        for step in job["steps"]:
+            uses = step.get("uses", "")
+            assert not uses.startswith("./") and "actions/checkout" not in uses, name
+            assert not re.search(r"\bsentinel [a-z]|\b(pip|python|docker)\b", runs(step)), name
+
+
+def test_a_blocked_release_goes_to_the_evidence_store_too() -> None:
+    (job,) = [
+        job
+        for _, job, _ in jobs()
+        if any("aws s3api put-object" in runs(s) for s in job["steps"])
+    ]
+    assert needed(job) == ["signed-scan"]
+    # Without the first part, GitHub skips a job if the one it needs failed
+    assert job["if"] == "${{ !cancelled() && vars.EVIDENCE_BUCKET != '' }}"
+
+
 def test_the_signed_bundle_is_checked_against_the_code_and_the_clock() -> None:
     """Otherwise a genuine bundle would do that is about other code, or that is old."""
     commands = [runs(s) for _, job, _ in jobs() for s in job["steps"]]
