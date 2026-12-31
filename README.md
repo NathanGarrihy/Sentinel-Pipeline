@@ -170,7 +170,7 @@ The lock file must also have the packages that the project declares. If the reco
 * **An accepted code finding covers its rule in the whole file.** A second `eval` in the same file is accepted too.
 * **`author` in a VEX file is only text.** What makes it count is that the file is in the policy folder, which only reviewed changes reach. The statement's product is not checked against yours, only the vulnerable package is.
 * **For an image given by tag, `input_hash` covers the name, not the content.** The record says so (`reference-only`). Scan by digest to pin the content.
-* **Trivy looks for secrets in most files, not all.** It leaves out `node_modules`, lock files, `go.mod`, `go.sum`, and pictures, PDFs and archives, by their extension. Semgrep's rules look at Python only.
+* **Trivy looks for secrets in most files, not all.** It leaves out `node_modules`, lock files, `go.mod`, `go.sum`, and pictures, PDFs and archives, by their extension. It also leaves out text in UTF-16, which it takes for a binary file (Windows PowerShell 5.1 writes that with `>`), and `.trivy-secrets.yml` at the top of the folder, which it takes for its own settings. `.trivy-secrets.yml` switches off the other exceptions that Trivy makes, such as `vendor`; use it in your own policy too. Semgrep's rules look at Python only.
 * **`#checkov:skip` comments** are listed in the record, not blocked.
 * **Rules fetched from a registry** (`--config p/python`) are not in the policy hash. Use rule files.
 
